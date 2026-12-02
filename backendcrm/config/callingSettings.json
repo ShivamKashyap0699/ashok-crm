@@ -1,0 +1,6 @@
+{
+  "autoDialDelay": 10,
+  "maxAttemptsEnabled": true,
+  "maxAttempts": 3,
+  "allowCallWhenInactive": false
+}
