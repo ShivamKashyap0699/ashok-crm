@@ -10,6 +10,61 @@ import VisibilityOffIcon from '@mui/icons-material/VisibilityOff'
 import SettingsIcon from '@mui/icons-material/Settings'
 import { customFieldsAPI, fieldSettingsAPI, allocationsAPI } from '../services/api'
 
+const DEFAULT_TAB_LABELS = {
+  new: 'Fresh Lead',
+  attempted: 'Attempted',
+  inactive: 'Missed / NP',
+  unallocated: 'Unallocated',
+  visited: 'Visited',
+  closedWon: 'Admission Done',
+  closedLost: 'Dead Leads',
+}
+
+const DEFAULT_TAB_STATUSES = {
+  new: ['New', 'new'],
+  attempted: [
+    'Attempted',
+    'Hot Lead',
+    'Interested',
+    'Cold Lead',
+    'HOT / INST',
+    'INTRESTED',
+    'WARM LEAD',
+    'COLD / WILL DISCUSS',
+  ],
+  inactive: ['MISSED / NP', 'Missed / NP'],
+  unallocated: [],
+  visited: ['VISITED', 'Visited'],
+  closedWon: ['ADMISSION DONE', 'Admission Done', 'Closed Won', 'Converted'],
+  closedLost: ['Not Interested', 'NOT INTRESTED', 'VISITED/LOST', 'Closed Lost'],
+}
+
+const TAB_LABEL_KEYS = [
+  { key: 'new', hint: 'Slot 0 — assign which statuses count as Fresh Lead' },
+  { key: 'attempted', hint: 'Slot 1 — e.g. Hot / Interested / Warm / Cold' },
+  { key: 'inactive', hint: 'Slot 2 — e.g. Missed / NP' },
+  { key: 'unallocated', hint: 'Special: leads without allocation (status checkboxes ignored)' },
+  { key: 'visited', hint: 'Slot 3 — pick Visited status(es), or leave empty for funnel Visited' },
+  { key: 'closedWon', hint: 'Slot 5 — e.g. Admission Done' },
+  { key: 'closedLost', hint: 'Slot 4 — e.g. Not Interested / Visited Lost' },
+]
+
+/** Fields shown on Add Lead / Update Lead popups — managed in Lead Forms tab */
+const LEAD_FORM_FIELD_NAMES = [
+  'name',
+  'phone',
+  'email',
+  'remarks',
+  'course',
+  'place',
+  'followUpDateTime',
+  'status',
+  'priority',
+  'source',
+  'socialPlatform',
+  'assignTo',
+]
+
 export default function CustomFields() {
   const [fields, setFields] = useState([])
   const [defaultFields, setDefaultFields] = useState([])
@@ -39,6 +94,7 @@ export default function CustomFields() {
   const [editingAllocation, setEditingAllocation] = useState(null)
   const [allocationName, setAllocationName] = useState('')
   const [savingAllocation, setSavingAllocation] = useState(false)
+  const [savingFormField, setSavingFormField] = useState(null)
 
   // Close menu when clicking outside
   useEffect(() => {
@@ -191,7 +247,7 @@ export default function CustomFields() {
       const newVisibility = !field.isVisible
       await fieldSettingsAPI.update('lead', field.fieldName, { isVisible: newVisibility })
       // Update local state
-      setDefaultFields(prev => prev.map(f => 
+      setDefaultFields(prev => prev.map(f =>
         f.fieldName === field.fieldName ? { ...f, isVisible: newVisibility } : f
       ))
       setOpenMenuIndex(null)
@@ -208,15 +264,36 @@ export default function CustomFields() {
   }
 
   const openDefaultFieldEdit = (field) => {
+    const savedTabLabels = field.tabLabels
+      ? (field.tabLabels instanceof Map
+        ? Object.fromEntries(field.tabLabels)
+        : { ...field.tabLabels })
+      : {}
+    const savedTabStatuses = field.tabStatuses && typeof field.tabStatuses === 'object'
+      ? { ...field.tabStatuses }
+      : {}
+    const mergedTabStatuses = { ...DEFAULT_TAB_STATUSES }
+    Object.keys(mergedTabStatuses).forEach((key) => {
+      if (Array.isArray(savedTabStatuses[key])) {
+        mergedTabStatuses[key] = savedTabStatuses[key]
+      }
+    })
+    const requiredOnAdd = typeof field.requiredOnAdd === 'boolean' ? field.requiredOnAdd : !!field.isRequired
+    const requiredOnUpdate = typeof field.requiredOnUpdate === 'boolean' ? field.requiredOnUpdate : !!field.isRequired
     setEditingDefaultField({
       ...field,
       options: field.options || [],
       // Convert Map (from mongoose) or plain object to a plain object
       optionColors: field.optionColors
         ? (field.optionColors instanceof Map
-            ? Object.fromEntries(field.optionColors)
-            : { ...field.optionColors })
+          ? Object.fromEntries(field.optionColors)
+          : { ...field.optionColors })
         : {},
+      tabLabels: { ...DEFAULT_TAB_LABELS, ...savedTabLabels },
+      tabStatuses: mergedTabStatuses,
+      requiredOnAdd,
+      requiredOnUpdate,
+      isRequired: requiredOnAdd || requiredOnUpdate,
     })
     setShowDefaultFieldModal(true)
     setOpenMenuIndex(null)
@@ -231,23 +308,71 @@ export default function CustomFields() {
   const handleDefaultFieldSubmit = async (e) => {
     e.preventDefault()
     try {
-      await fieldSettingsAPI.update('lead', editingDefaultField.fieldName, {
+      const requiredOnAdd = !!editingDefaultField.requiredOnAdd
+      const requiredOnUpdate = !!editingDefaultField.requiredOnUpdate
+      const payload = {
         isVisible: editingDefaultField.isVisible,
-        isRequired: editingDefaultField.isRequired,
+        requiredOnAdd,
+        requiredOnUpdate,
+        isRequired: requiredOnAdd || requiredOnUpdate,
         fieldLabel: editingDefaultField.fieldLabel,
         options: editingDefaultField.options,
-        ...(editingDefaultField.fieldName === 'status' && editingDefaultField.optionColors
-          ? { optionColors: editingDefaultField.optionColors }
-          : {}),
-      })
-      fetchDefaultFields()
+        optionalStatuses: editingDefaultField.optionalStatuses || [],
+      }
+      if (editingDefaultField.fieldName === 'status') {
+        payload.optionColors = editingDefaultField.optionColors || {}
+        payload.tabLabels = {
+          ...DEFAULT_TAB_LABELS,
+          ...(editingDefaultField.tabLabels || {}),
+        }
+        payload.tabStatuses = {
+          ...DEFAULT_TAB_STATUSES,
+          ...(editingDefaultField.tabStatuses || {}),
+        }
+      }
+      const res = await fieldSettingsAPI.update('lead', editingDefaultField.fieldName, payload)
+      if (!res.data?.success) {
+        throw new Error(res.data?.message || 'Update failed')
+      }
+      await fetchDefaultFields()
       closeDefaultFieldModal()
       window.dispatchEvent(new Event('fieldSettingsUpdated'))
     } catch (error) {
-      alert('Failed to update field settings')
+      alert(error.response?.data?.message || error.message || 'Failed to update field settings')
       console.error(error)
     }
   }
+
+  const updateLeadFormSetting = async (field, patch) => {
+    const key = `${field.fieldName}:${Object.keys(patch).join(',')}`
+    setSavingFormField(key)
+    try {
+      const next = {
+        isVisible: field.isVisible !== false,
+        requiredOnAdd: typeof field.requiredOnAdd === 'boolean' ? field.requiredOnAdd : !!field.isRequired,
+        requiredOnUpdate: typeof field.requiredOnUpdate === 'boolean' ? field.requiredOnUpdate : !!field.isRequired,
+        ...patch,
+      }
+      next.isRequired = !!(next.requiredOnAdd || next.requiredOnUpdate)
+      await fieldSettingsAPI.update('lead', field.fieldName, next)
+      setDefaultFields((prev) =>
+        prev.map((f) => (f.fieldName === field.fieldName ? { ...f, ...next } : f))
+      )
+      window.dispatchEvent(new Event('fieldSettingsUpdated'))
+    } catch (error) {
+      alert(error.response?.data?.message || 'Failed to update form field')
+      console.error(error)
+    } finally {
+      setSavingFormField(null)
+    }
+  }
+
+  const leadFormFields = defaultFields
+    .filter((f) => LEAD_FORM_FIELD_NAMES.includes(f.fieldName))
+    .sort(
+      (a, b) =>
+        LEAD_FORM_FIELD_NAMES.indexOf(a.fieldName) - LEAD_FORM_FIELD_NAMES.indexOf(b.fieldName)
+    )
 
   const needsOptionsDefault = ['select', 'radio'].includes(editingDefaultField?.fieldType)
 
@@ -328,26 +453,41 @@ export default function CustomFields() {
           <h1 style={s.title}>CRM Fields</h1>
           <p style={s.subtitle}>Manage custom fields for leads</p>
         </div>
-        <button type="button" style={s.addBtn} onClick={() => activeTab === 'allocations' ? openAllocationModal() : openModal()}>
+        <button
+          type="button"
+          style={{
+            ...s.addBtn,
+            ...(activeTab === 'leadForms' || activeTab === 'default' ? { visibility: activeTab === 'leadForms' ? 'hidden' : 'visible' } : {}),
+            ...(activeTab === 'leadForms' ? { pointerEvents: 'none' } : {}),
+          }}
+          onClick={() => (activeTab === 'allocations' ? openAllocationModal() : openModal())}
+          disabled={activeTab === 'leadForms'}
+        >
           <AddIcon style={{ fontSize: 18 }} />
           {activeTab === 'allocations' ? 'Add Allocation' : 'Add Field'}
         </button>
       </div>
 
       <div style={s.tabs}>
-        <button 
+        <button
           style={{ ...s.tab, ...(activeTab === 'custom' ? s.tabActive : {}) }}
           onClick={() => setActiveTab('custom')}
         >
           Custom
         </button>
-        <button 
+        <button
           style={{ ...s.tab, ...(activeTab === 'default' ? s.tabActive : {}) }}
           onClick={() => setActiveTab('default')}
         >
           Default
         </button>
-        <button 
+        <button
+          style={{ ...s.tab, ...(activeTab === 'leadForms' ? s.tabActive : {}) }}
+          onClick={() => setActiveTab('leadForms')}
+        >
+          Lead Forms
+        </button>
+        <button
           style={{ ...s.tab, ...(activeTab === 'allocations' ? s.tabActive : {}) }}
           onClick={() => setActiveTab('allocations')}
         >
@@ -355,13 +495,15 @@ export default function CustomFields() {
         </button>
       </div>
 
-      <div style={s.searchBox}>
-        <input
-          type="text"
-          placeholder="Search a field"
-          style={s.searchInput}
-        />
-      </div>
+      {activeTab !== 'leadForms' && (
+        <div style={s.searchBox}>
+          <input
+            type="text"
+            placeholder="Search a field"
+            style={s.searchInput}
+          />
+        </div>
+      )}
 
       {activeTab === 'custom' ? (
         loading ? (
@@ -410,6 +552,11 @@ export default function CustomFields() {
                   <div style={s.fieldMeta}>
                     {field.fieldType} • {field.isRequired ? 'Required' : 'Optional'}
                     {field.options && ` • ${field.options.length} options`}
+                    {(typeof field.requiredOnAdd === 'boolean' || typeof field.requiredOnUpdate === 'boolean') && (
+                      <>
+                        {' '}• Add: {field.requiredOnAdd ? 'Req' : 'Opt'} / Update: {field.requiredOnUpdate ? 'Req' : 'Opt'}
+                      </>
+                    )}
                   </div>
                 </div>
               </div>
@@ -445,6 +592,76 @@ export default function CustomFields() {
               </div>
             </div>
           ))}
+        </div>
+      ) : activeTab === 'leadForms' ? (
+        <div style={s.leadFormsSection}>
+          <div style={s.leadFormsIntro}>
+            <h2 style={s.leadFormsHeading}>Add Lead & Update Lead</h2>
+            <p style={s.leadFormsHint}>
+              Control which fields appear on the forms, and mark mandatory separately for
+              <strong> Add Lead</strong> (Caller ID) and <strong> Update Lead</strong> (Leads page).
+              Changes apply immediately.
+            </p>
+          </div>
+          {leadFormFields.length === 0 ? (
+            <div style={s.empty}>No form fields found. Open Default tab or initialize field settings first.</div>
+          ) : (
+            <div style={s.leadFormsTableWrap}>
+              <table style={s.leadFormsTable}>
+                <thead>
+                  <tr>
+                    <th style={s.leadFormsTh}>Field</th>
+                    <th style={{ ...s.leadFormsTh, textAlign: 'center' }}>Show on forms</th>
+                    <th style={{ ...s.leadFormsTh, textAlign: 'center' }}>Required — Add Lead</th>
+                    <th style={{ ...s.leadFormsTh, textAlign: 'center' }}>Required — Update Lead</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {leadFormFields.map((field) => {
+                    const onAdd = typeof field.requiredOnAdd === 'boolean' ? field.requiredOnAdd : !!field.isRequired
+                    const onUpdate = typeof field.requiredOnUpdate === 'boolean' ? field.requiredOnUpdate : !!field.isRequired
+                    const visible = field.isVisible !== false
+                    const busy = savingFormField && String(savingFormField).startsWith(`${field.fieldName}:`)
+                    return (
+                      <tr key={field.fieldName} style={s.leadFormsTr}>
+                        <td style={s.leadFormsTd}>
+                          <div style={s.fieldLabel}>{field.fieldLabel}</div>
+                          <div style={s.fieldMeta}>{field.fieldName} · {field.fieldType}</div>
+                        </td>
+                        <td style={{ ...s.leadFormsTd, textAlign: 'center' }}>
+                          <input
+                            type="checkbox"
+                            checked={visible}
+                            disabled={!!busy}
+                            onChange={() => updateLeadFormSetting(field, { isVisible: !visible })}
+                            title="Show / hide on Add & Update Lead forms"
+                          />
+                        </td>
+                        <td style={{ ...s.leadFormsTd, textAlign: 'center' }}>
+                          <input
+                            type="checkbox"
+                            checked={onAdd}
+                            disabled={!!busy || !visible}
+                            onChange={() => updateLeadFormSetting(field, { requiredOnAdd: !onAdd })}
+                            title="Mandatory on Add Lead"
+                          />
+                        </td>
+                        <td style={{ ...s.leadFormsTd, textAlign: 'center' }}>
+                          <input
+                            type="checkbox"
+                            checked={onUpdate}
+                            disabled={!!busy || !visible}
+                            onChange={() => updateLeadFormSetting(field, { requiredOnUpdate: !onUpdate })}
+                            title="Mandatory on Update Lead"
+                          />
+                        </td>
+                      </tr>
+                    )
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
         </div>
       ) : (
         /* ── Allocations Tab ── */
@@ -736,6 +953,103 @@ export default function CustomFields() {
                 </div>
               )}
 
+              {/* Leads table tab headers + status slot mapping */}
+              {editingDefaultField.fieldName === 'status' && (
+                <div style={s.formField}>
+                  <label style={s.label}>Leads Table Tabs (Slots)</label>
+                  <p style={{ margin: '0 0 10px', fontSize: 12, color: '#6b7280', lineHeight: 1.4 }}>
+                    Rename each tab and tick which status options belong in that slot — e.g. Fresh Lead = New, Attempted = Hot / Interested / Warm / Cold.
+                  </p>
+                  <div style={{ display: 'grid', gap: 14 }}>
+                    {TAB_LABEL_KEYS.map(({ key, hint }) => {
+                      const selected = editingDefaultField.tabStatuses?.[key] || []
+                      const isSpecial = key === 'unallocated'
+                      return (
+                        <div
+                          key={key}
+                          style={{
+                            border: '1px solid #e5e7eb',
+                            borderRadius: 10,
+                            padding: 12,
+                            background: '#fafafa',
+                          }}
+                        >
+                          <label style={{ display: 'block', fontSize: 12, fontWeight: 600, color: '#374151', marginBottom: 4 }}>
+                            Tab label
+                            <span style={{ fontWeight: 400, color: '#9ca3af', marginLeft: 6 }}>({key}) — {hint}</span>
+                          </label>
+                          <input
+                            type="text"
+                            value={editingDefaultField.tabLabels?.[key] || ''}
+                            onChange={(e) => setEditingDefaultField(prev => ({
+                              ...prev,
+                              tabLabels: { ...(prev.tabLabels || {}), [key]: e.target.value },
+                            }))}
+                            style={{ ...s.input, marginBottom: 10 }}
+                            placeholder={DEFAULT_TAB_LABELS[key]}
+                          />
+                          {isSpecial ? (
+                            <div style={{ fontSize: 12, color: '#6b7280' }}>
+                              This tab always shows leads without a valid allocation (not status-based).
+                            </div>
+                          ) : (
+                            <div>
+                              <div style={{ fontSize: 12, fontWeight: 600, color: '#374151', marginBottom: 6 }}>
+                                Statuses in this slot
+                              </div>
+                              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+                                {(editingDefaultField.options || []).map((option) => {
+                                  const checked = selected.includes(option)
+                                  return (
+                                    <label
+                                      key={`${key}-${option}`}
+                                      style={{
+                                        display: 'inline-flex',
+                                        alignItems: 'center',
+                                        gap: 6,
+                                        padding: '4px 10px',
+                                        borderRadius: 999,
+                                        border: `1px solid ${checked ? '#ff5430' : '#e5e7eb'}`,
+                                        background: checked ? '#fff5f2' : '#fff',
+                                        fontSize: 12,
+                                        cursor: 'pointer',
+                                        color: checked ? '#c2410c' : '#374151',
+                                      }}
+                                    >
+                                      <input
+                                        type="checkbox"
+                                        checked={checked}
+                                        onChange={() => {
+                                          setEditingDefaultField(prev => {
+                                            const current = prev.tabStatuses?.[key] || []
+                                            const next = checked
+                                              ? current.filter((v) => v !== option)
+                                              : [...current, option]
+                                            return {
+                                              ...prev,
+                                              tabStatuses: { ...(prev.tabStatuses || {}), [key]: next },
+                                            }
+                                          })
+                                        }}
+                                        style={{ margin: 0 }}
+                                      />
+                                      {option}
+                                    </label>
+                                  )
+                                })}
+                              </div>
+                              {(editingDefaultField.options || []).length === 0 && (
+                                <div style={{ fontSize: 12, color: '#9ca3af' }}>Add status options above first.</div>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      )
+                    })}
+                  </div>
+                </div>
+              )}
+
               {/* For assignTo: show an info note instead of options editor */}
               {editingDefaultField.fieldName === 'assignTo' && (
                 <div style={{ marginBottom: 20, padding: '10px 14px', background: '#eff6ff', border: '1px solid #bfdbfe', borderRadius: 8, fontSize: 13, color: '#1d4ed8' }}>
@@ -750,11 +1064,28 @@ export default function CustomFields() {
                   <div style={s.checkboxField}>
                     <input
                       type="checkbox"
-                      id="df_mandatory"
-                      checked={editingDefaultField.isRequired}
-                      onChange={() => setEditingDefaultField(prev => ({ ...prev, isRequired: !prev.isRequired }))}
+                      id="df_req_add"
+                      checked={!!editingDefaultField.requiredOnAdd}
+                      onChange={() => setEditingDefaultField(prev => ({
+                        ...prev,
+                        requiredOnAdd: !prev.requiredOnAdd,
+                        isRequired: !prev.requiredOnAdd || !!prev.requiredOnUpdate,
+                      }))}
                     />
-                    <label htmlFor="df_mandatory" style={s.checkboxLabel}>Mandatory</label>
+                    <label htmlFor="df_req_add" style={s.checkboxLabel}>Required on Add Lead</label>
+                  </div>
+                  <div style={s.checkboxField}>
+                    <input
+                      type="checkbox"
+                      id="df_req_update"
+                      checked={!!editingDefaultField.requiredOnUpdate}
+                      onChange={() => setEditingDefaultField(prev => ({
+                        ...prev,
+                        requiredOnUpdate: !prev.requiredOnUpdate,
+                        isRequired: !!prev.requiredOnAdd || !prev.requiredOnUpdate,
+                      }))}
+                    />
+                    <label htmlFor="df_req_update" style={s.checkboxLabel}>Required on Update Lead</label>
                   </div>
                   <div style={s.checkboxField}>
                     <input
@@ -767,6 +1098,48 @@ export default function CustomFields() {
                   </div>
                 </div>
               </div>
+
+              {editingDefaultField.fieldName !== 'status' && (
+                <div style={{ ...s.formFieldSection, marginTop: 16 }}>
+                  <label style={s.sectionLabel}>Optional for Statuses (Overrides Required)</label>
+                  <div style={{ fontSize: 13, color: '#64748b', marginBottom: 8 }}>
+                    If a lead's status matches any of these, this field will NOT be mandatory.
+                  </div>
+                  <div style={{
+                    display: 'grid',
+                    gridTemplateColumns: 'repeat(auto-fill, minmax(160px, 1fr))',
+                    gap: '10px',
+                    padding: '12px',
+                    border: '1px solid #e2e8f0',
+                    borderRadius: '8px',
+                    background: '#f8fafc',
+                    maxHeight: '180px',
+                    overflowY: 'auto'
+                  }}>
+                    {(defaultFields.find(f => f.fieldName === 'status')?.options || []).map(opt => {
+                      const isSelected = (editingDefaultField.optionalStatuses || []).includes(opt);
+                      return (
+                        <label key={opt} style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '13px', color: '#334155', cursor: 'pointer', userSelect: 'none' }}>
+                          <input
+                            type="checkbox"
+                            checked={isSelected}
+                            onChange={(e) => {
+                              const checked = e.target.checked;
+                              setEditingDefaultField(prev => {
+                                const current = prev.optionalStatuses || [];
+                                const next = checked ? [...current, opt] : current.filter(s => s !== opt);
+                                return { ...prev, optionalStatuses: next };
+                              });
+                            }}
+                            style={{ accentColor: '#f46a4e', width: '16px', height: '16px', cursor: 'pointer', margin: 0 }}
+                          />
+                          {opt}
+                        </label>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
 
               <div style={s.modalActions}>
                 <button type="button" onClick={closeDefaultFieldModal} style={s.cancelBtn}>Cancel</button>
@@ -1103,5 +1476,52 @@ const s = {
     display: 'grid',
     gridTemplateColumns: '1fr 1fr',
     gap: '16px',
+  },
+  leadFormsSection: {
+    background: '#fff',
+    borderRadius: 12,
+    border: '1px solid #e5e7eb',
+    overflow: 'hidden',
+  },
+  leadFormsIntro: {
+    padding: '20px 24px',
+    borderBottom: '1px solid #f3f4f6',
+    background: '#fffaf8',
+  },
+  leadFormsHeading: {
+    margin: 0,
+    fontSize: 16,
+    fontWeight: 700,
+    color: '#111827',
+  },
+  leadFormsHint: {
+    margin: '8px 0 0',
+    fontSize: 13,
+    color: '#6b7280',
+    lineHeight: 1.5,
+  },
+  leadFormsTableWrap: {
+    overflowX: 'auto',
+  },
+  leadFormsTable: {
+    width: '100%',
+    borderCollapse: 'collapse',
+  },
+  leadFormsTh: {
+    textAlign: 'left',
+    padding: '12px 16px',
+    fontSize: 12,
+    fontWeight: 600,
+    color: '#6b7280',
+    background: '#f9fafb',
+    borderBottom: '1px solid #e5e7eb',
+    whiteSpace: 'nowrap',
+  },
+  leadFormsTr: {
+    borderBottom: '1px solid #f3f4f6',
+  },
+  leadFormsTd: {
+    padding: '14px 16px',
+    verticalAlign: 'middle',
   },
 }

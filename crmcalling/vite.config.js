@@ -9,14 +9,11 @@ export default defineConfig({
     port: 5115,
     host: true,         // listen on 0.0.0.0 so reverse proxy can reach it
     strictPort: true,
-    allowedHosts: true,
-    proxy: {
-      '/api': 'http://localhost:5112',
-      '/socket.io': {
-        target: 'http://localhost:5112',
-        ws: true,
-      },
-      '/uploads': 'http://localhost:5112',
+    hmr: {
+      // Local dev should use non-SSL websocket back to localhost
+      host: 'localhost',
+      port: 5115,
+      protocol: 'ws',
     },
   },
 

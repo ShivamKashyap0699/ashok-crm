@@ -1,140 +1,217 @@
-import React, { useState, useEffect } from 'react'
-import { leadsAPI, teamAPI, timelineAPI } from '../services/api'
+import { useState, useEffect } from 'react'
+import { leadsAPI, teamAPI } from '../services/api'
 import { useAuth } from '../context/AuthContext'
-import PersonIcon from '@mui/icons-material/Person'
 import RefreshIcon from '@mui/icons-material/Refresh'
+import PhoneOutlinedIcon from '@mui/icons-material/PhoneOutlined'
 
 // ── helpers ────────────────────────────────────────────────────────────────
 const today     = () => { const d = new Date(); d.setHours(0,0,0,0); return d }
 const yesterday = () => { const d = today(); d.setDate(d.getDate()-1); return d }
 const tomorrow  = () => { const d = today(); d.setDate(d.getDate()+1); return d }
 const dayEnd    = (d) => { const e = new Date(d); e.setHours(23,59,59,999); return e }
+const fmt = (n) => n ?? 0
 
-function fmt(n) { return n ?? 0 }
+// Single color palette based on #ff5430
+const AVATAR_COLORS = ['#ff5430','#ff6e4d','#ff8869','#ffa386','#ff3d17']
+const getAvatarColor = (id) => {
+  if (!id) return AVATAR_COLORS[0]
+  const h = String(id).split('').reduce((a,c) => a + c.charCodeAt(0), 0)
+  return AVATAR_COLORS[h % AVATAR_COLORS.length]
+}
+const getInitial = (name) => (name || '?').trim().charAt(0).toUpperCase()
 
-// ── Report Card ────────────────────────────────────────────────────────────
-function ReportCard({ userData }) {
+// ── Report Row ─────────────────────────────────────────────────────────────
+function ReportRow({ userData, onUserClick }) {
   const { user, stats, adminRemark, onRemarkChange, canEdit } = userData
+  const avatarColor = getAvatarColor(user._id)
+  const [isHovered, setIsHovered] = useState(false)
+  
+  // Check if user has any follow-ups (today, yesterday, or tomorrow)
+  const hasData = (stats.today?.total || 0) + (stats.yesterday?.total || 0) + (stats.tomorrow?.total || 0) > 0
+  const isClickable = hasData
+
+  // Row background only — prefer a day that has data (day columns handle their own clicks)
+  const bestDayWithData = () => {
+    if ((stats.today?.total || 0) > 0) return 'today'
+    if ((stats.tomorrow?.total || 0) > 0) return 'tomorrow'
+    if ((stats.yesterday?.total || 0) > 0) return 'yesterday'
+    return 'today'
+  }
+  
+  // Always stopPropagation so an empty day (e.g. Yesterday=0) does not bubble to the row
+  // and open Tomorrow/Today instead.
+  const handleDayClick = (e, day) => {
+    e.preventDefault()
+    e.stopPropagation()
+    onUserClick(user, day)
+  }
+
   return (
-    <div style={s.card}>
-      {/* Header */}
-      <div style={s.cardHeader}>FOLLOW – UP REPORT</div>
-
-      <table style={s.infoTable}>
-        <tbody>
-          <tr>
-            <td style={s.infoLabel}>USER NAME</td>
-            <td style={s.infoValue}>{user.name?.toUpperCase()}</td>
-          </tr>
-          <tr>
-            <td style={s.infoLabel}>CONTACT</td>
-            <td style={s.infoValue}>{user.phone || '—'}</td>
-          </tr>
-        </tbody>
-      </table>
-
-      <div style={s.pendingBanner}>Pending Reoccuring followups</div>
-
-      {/* Today */}
-      <table style={s.statsTable}>
-        <thead>
-          <tr>
-            <th style={s.th}>TODAY'S TOTAL</th>
-            <th style={s.th}>PENDING</th>
-            <th style={s.th}>DONE</th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr>
-            <td style={s.td}>{fmt(stats.today.total)}</td>
-            <td style={s.td}>{fmt(stats.today.pending)}</td>
-            <td style={s.td}>{fmt(stats.today.done)}</td>
-          </tr>
-        </tbody>
-      </table>
-
-      {/* Yesterday */}
-      <table style={s.statsTable}>
-        <thead>
-          <tr>
-            <th style={s.th}>YESTERDAY</th>
-            <th style={s.th}>PENDING</th>
-            <th style={s.th}>DONE</th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr>
-            <td style={s.td}>{fmt(stats.yesterday.total)}</td>
-            <td style={s.td}>{fmt(stats.yesterday.pending)}</td>
-            <td style={s.td}>{fmt(stats.yesterday.done)}</td>
-          </tr>
-        </tbody>
-      </table>
-
-      {/* Tomorrow */}
-      <table style={s.statsTable}>
-        <thead>
-          <tr>
-            <th style={s.th}>TOMORROW</th>
-            <th style={s.th}>PENDING</th>
-            <th style={s.th}>DONE</th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr>
-            <td style={s.td}>{fmt(stats.tomorrow.total)}</td>
-            <td style={s.td}>{fmt(stats.tomorrow.pending)}</td>
-            <td style={s.td}>{fmt(stats.tomorrow.done)}</td>
-          </tr>
-        </tbody>
-      </table>
-
-      {/* Ratings */}
-      <div style={s.ratingsRow}>
-        <span style={s.ratingLabel}>RATINGS</span>
-        <div style={s.stars}>
-          {[1,2,3,4,5].map(i => (
-            <span key={i} style={{ color: i <= (stats.rating || 0) ? '#f59e0b' : '#d1d5db', fontSize: 18 }}>★</span>
-          ))}
+    <div 
+      style={{ 
+        ...s.row, 
+        cursor: isClickable ? 'pointer' : 'not-allowed',
+        opacity: isClickable ? 1 : 0.6,
+        transform: (isHovered && isClickable) ? 'translateY(-2px)' : 'translateY(0)',
+        boxShadow: (isHovered && isClickable) ? '0 6px 20px rgba(255, 84, 48, 0.15)' : '0 2px 12px rgba(0,0,0,0.04)',
+        borderColor: (isHovered && isClickable) ? '#ff5430' : '#f1f5f9',
+      }} 
+      onClick={(e) => isClickable && handleDayClick(e, bestDayWithData())}
+      onMouseEnter={() => setIsHovered(true)} 
+      onMouseLeave={() => setIsHovered(false)}
+      title={isClickable ? `Click to view follow-ups for ${user.name}` : `${user.name} has no follow-ups`}
+    >
+      {/* Agent Info */}
+      <div style={s.agentInfo}>
+        <div style={{ ...s.avatar, background: `linear-gradient(135deg, ${avatarColor}, ${avatarColor}dd)` }}>
+          {getInitial(user.name)}
+        </div>
+        <div style={{ flex: 1, minWidth: 0 }}>
+          <div 
+              style={{ ...s.agentName, cursor: 'pointer', color: '#ff5430', textDecoration: 'underline' }}
+              onClick={(e) => {
+                e.stopPropagation()
+                window.dispatchEvent(new CustomEvent('navigateToFollowUpWithUser', { 
+                  detail: { 
+                    userId: user._id, 
+                    userName: user.name,
+                    filterDate: 'all',
+                    dayLabel: 'all'
+                  } 
+                }))
+              }}
+              title={`View all follow-ups for ${user.name}`}
+            >
+              {user.name || '—'}
+            </div>
+          <div style={s.agentMeta}>
+            {user.phone && <><PhoneOutlinedIcon style={{ fontSize: 12 }} /> {user.phone}</>}
+          </div>
+        </div>
+        <div style={{ ...s.roleBadge, background: `${avatarColor}15`, color: avatarColor }}>
+          {user.roleName || user.role || 'Agent'}
         </div>
       </div>
 
-      {/* Admin Remark */}
-      <div style={s.noteRow}>
-        <span style={s.noteLabel}>NOTE</span>
-        {canEdit ? (
-          <input
-            style={s.noteInput}
-            value={adminRemark}
-            placeholder="Add admin remark..."
-            onChange={e => onRemarkChange(user._id, e.target.value)}
-          />
-        ) : (
-          <span style={s.noteText}>{adminRemark || '—'}</span>
-        )}
+      {/* Today Stats — always stopPropagation so empty day does not open another day via row click */}
+      <div 
+        style={{...s.statGroup, cursor: 'pointer'}} 
+        onClick={(e) => handleDayClick(e, 'today')}
+      >
+        <div style={{ ...s.statGroupLabel, color: '#ff5430' }}>TODAY</div>
+        <div style={s.statRow}>
+          <div style={s.statItem}>
+            <div style={{ ...s.statValue, color: '#ff5430' }}>{fmt(stats.today.total)}</div>
+            <div style={s.statLabel}>Total</div>
+          </div>
+          <div style={s.statDivider} />
+          <div style={s.statItem}>
+            <div style={{ ...s.statValue, color: '#ff6e4d' }}>{fmt(stats.today.pending)}</div>
+            <div style={s.statLabel}>Pending</div>
+          </div>
+          <div style={s.statDivider} />
+          <div style={s.statItem}>
+            <div style={{ ...s.statValue, color: '#64748b' }}>{fmt(stats.today.done)}</div>
+            <div style={s.statLabel}>Done</div>
+          </div>
+        </div>
+      </div>
+
+      {/* Yesterday Stats */}
+      <div 
+        style={{...s.statGroup, cursor: 'pointer'}} 
+        onClick={(e) => handleDayClick(e, 'yesterday')}
+      >
+        <div style={{ ...s.statGroupLabel, color: '#ff6e4d' }}>YESTERDAY</div>
+        <div style={s.statRow}>
+          <div style={s.statItem}>
+            <div style={{ ...s.statValue, color: '#ff6e4d' }}>{fmt(stats.yesterday.total)}</div>
+            <div style={s.statLabel}>Total</div>
+          </div>
+          <div style={s.statDivider} />
+          <div style={s.statItem}>
+            <div style={{ ...s.statValue, color: '#ff8869' }}>{fmt(stats.yesterday.pending)}</div>
+            <div style={s.statLabel}>Pending</div>
+          </div>
+          <div style={s.statDivider} />
+          <div style={s.statItem}>
+            <div style={{ ...s.statValue, color: '#64748b' }}>{fmt(stats.yesterday.done)}</div>
+            <div style={s.statLabel}>Done</div>
+          </div>
+        </div>
+      </div>
+
+      {/* Tomorrow Stats */}
+      <div 
+        style={{...s.statGroup, cursor: 'pointer'}} 
+        onClick={(e) => handleDayClick(e, 'tomorrow')}
+      >
+        <div style={{ ...s.statGroupLabel, color: '#ff8869' }}>TOMORROW</div>
+        <div style={s.statRow}>
+          <div style={s.statItem}>
+            <div style={{ ...s.statValue, color: '#ff8869' }}>{fmt(stats.tomorrow.total)}</div>
+            <div style={s.statLabel}>Total</div>
+          </div>
+          <div style={s.statDivider} />
+          <div style={s.statItem}>
+            <div style={{ ...s.statValue, color: '#ffa386' }}>{fmt(stats.tomorrow.pending)}</div>
+            <div style={s.statLabel}>Pending</div>
+          </div>
+          <div style={s.statDivider} />
+          <div style={s.statItem}>
+            <div style={{ ...s.statValue, color: '#64748b' }}>{fmt(stats.tomorrow.done)}</div>
+            <div style={s.statLabel}>Done</div>
+          </div>
+        </div>
+      </div>
+
+      {/* Rating & Note */}
+      <div style={s.metaSection} onClick={(e) => e.stopPropagation()}>
+        <div style={s.ratingBlock}>
+          <div style={s.ratingLabel}>RATING</div>
+          <div style={{ display: 'flex', gap: 3, marginTop: 4 }}>
+            {[1,2,3,4,5].map(i => (
+              <span key={i} style={{ fontSize: 14, color: i <= (stats.rating || 0) ? '#ff5430' : '#e2e8f0' }}>★</span>
+            ))}
+          </div>
+        </div>
+        <div style={s.noteBlock}>
+          <div style={s.noteLabel}>NOTE</div>
+          {canEdit ? (
+            <input
+              style={s.noteInput}
+              value={adminRemark}
+              placeholder="Add remark..."
+              onChange={e => onRemarkChange(user._id, e.target.value)}
+            />
+          ) : (
+            <div style={{ ...s.noteText, color: adminRemark ? '#374151' : '#cbd5e1' }}>
+              {adminRemark || 'No remarks'}
+            </div>
+          )}
+        </div>
       </div>
     </div>
   )
 }
 
-// ── Main Component ─────────────────────────────────────────────────────────
+// ── Main ───────────────────────────────────────────────────────────────────
 export default function Reports() {
   const { user, can } = useAuth()
-  const isAdmin = user?.roleSlug === 'admin' || user?.role === 'admin' || user?.roleName?.toLowerCase() === 'admin' || can('roles_manage')
-  const canViewAll = isAdmin || can('reports_view')
+  const isAdmin   = user?.roleSlug === 'admin' || user?.role === 'admin' || user?.roleName?.toLowerCase() === 'admin' || can('roles_manage')
+  const canViewAll = isAdmin // Only admins can see all users and filter
 
   const [loading, setLoading]           = useState(true)
   const [users, setUsers]               = useState([])
-  const [reportData, setReportData]     = useState({}) // userId → stats
-  const [adminRemarks, setAdminRemarks] = useState({}) // userId → remark
-  const [selectedUser, setSelectedUser] = useState('all') // 'all' or userId
+  const [reportData, setReportData]     = useState({})
+  const [adminRemarks, setAdminRemarks] = useState({})
+  const [selectedUser, setSelectedUser] = useState('all')
 
-  // Load users (admin sees all, agent sees only self)
   useEffect(() => {
     const loadUsers = async () => {
       if (canViewAll) {
         try {
-          const res = await teamAPI.getAll({ limit: 100 })
+          const res = await teamAPI.getAll({ limit: 100, tab: 'all' })
           setUsers(res.data?.data || [])
         } catch {
           setUsers([{ _id: user._id, name: user.name, phone: user.phone }])
@@ -146,40 +223,27 @@ export default function Reports() {
     loadUsers()
   }, [canViewAll, user])
 
-  // Build follow-up stats for a user
   const buildStats = async (userId) => {
     const tod  = today()
     const yest = yesterday()
     const tom  = tomorrow()
-
-    // Leads with followUpDateTime scheduled for each day — filtered by owner
-    const params = { limit: 1000, owners: userId }
-
     try {
-      const res = await leadsAPI.getAll(params)
+      const res   = await leadsAPI.getAll({ limit: 1000, owners: userId })
       const leads = res.data?.data || []
-
       const inRange = (lead, from, to) => {
         const d = lead.followUpDateTime ? new Date(lead.followUpDateTime) : null
         return d && d >= from && d <= to
       }
-
-      const todayLeads     = leads.filter(l => inRange(l, tod, dayEnd(tod)))
-      const yesterdayLeads = leads.filter(l => inRange(l, yest, dayEnd(yest)))
-      const tomorrowLeads  = leads.filter(l => inRange(l, tom, dayEnd(tom)))
-
-      // "Done" = follow-up date has passed or lead has timeline activity today
-      const isDone = (lead) => {
-        if (!lead.followUpDateTime) return false
-        return new Date(lead.followUpDateTime) < new Date()
-      }
-
+      const isDone = (lead) => lead.followUpDateTime && new Date(lead.followUpDateTime) < new Date()
       const stats = (arr) => ({
-        total  : arr.length,
-        done   : arr.filter(isDone).length,
+        total: arr.length,
+        done: arr.filter(isDone).length,
         pending: arr.filter(l => !isDone(l)).length,
+        leadIds: arr.map((l) => l._id).filter(Boolean),
       })
-
+      const todayLeads = leads.filter(l => inRange(l, tod,  dayEnd(tod)))
+      const yesterdayLeads = leads.filter(l => inRange(l, yest, dayEnd(yest)))
+      const tomorrowLeads = leads.filter(l => inRange(l, tom,  dayEnd(tom)))
       return {
         today    : stats(todayLeads),
         yesterday: stats(yesterdayLeads),
@@ -188,93 +252,135 @@ export default function Reports() {
       }
     } catch {
       return {
-        today    : { total: 0, done: 0, pending: 0 },
-        yesterday: { total: 0, done: 0, pending: 0 },
-        tomorrow : { total: 0, done: 0, pending: 0 },
-        rating   : 0,
+        today:{total:0,done:0,pending:0,leadIds:[]},
+        yesterday:{total:0,done:0,pending:0,leadIds:[]},
+        tomorrow:{total:0,done:0,pending:0,leadIds:[]},
+        rating:0,
       }
     }
   }
 
-  // Load report data for all visible users
-  useEffect(() => {
-    if (!users.length) return
+  const loadReports = (userList) => {
     setLoading(true)
-    Promise.all(
-      users.map(async (u) => ({ id: u._id, stats: await buildStats(u._id) }))
-    ).then(results => {
-      const map = {}
-      results.forEach(r => { map[r.id] = r.stats })
-      setReportData(map)
-      setLoading(false)
-    })
-  }, [users])
-
-  const handleRemarkChange = (userId, text) => {
-    setAdminRemarks(prev => ({ ...prev, [userId]: text }))
+    Promise.all(userList.map(async u => ({ id: u._id, stats: await buildStats(u._id) })))
+      .then(results => {
+        const map = {}
+        results.forEach(r => { map[r.id] = r.stats })
+        setReportData(map)
+        setLoading(false)
+      })
   }
 
-  const visibleUsers = selectedUser === 'all'
-    ? users
-    : users.filter(u => u._id === selectedUser)
+  useEffect(() => { if (users.length) loadReports(users) }, [users])
+
+  const handleRemarkChange = (userId, text) => setAdminRemarks(prev => ({ ...prev, [userId]: text }))
+  
+  // Ensure date strings for Reports tomorrow use local calendar day (no timezone shift)
+  const handleUserClick = (clickedUser, day = 'today') => {
+    let targetDate = today()
+    
+    if (day === 'yesterday') {
+      targetDate = yesterday()
+    } else if (day === 'tomorrow') {
+      targetDate = tomorrow()
+    }
+    // Format as YYYY-MM-DD for consistency
+    const dateStr = `${targetDate.getFullYear()}-${String(targetDate.getMonth() + 1).padStart(2, '0')}-${String(targetDate.getDate()).padStart(2, '0')}`
+
+    // Exact lead IDs counted on Reports — Follow-Up opens these directly (avoids date TZ mismatch → 0 results)
+    const dayStats = reportData[clickedUser._id]?.[day]
+    const leadIds = dayStats?.leadIds || []
+    
+    // Dispatch custom event with user data AND date filter
+    window.dispatchEvent(new CustomEvent('navigateToFollowUpWithUser', { 
+      detail: { 
+        userId: clickedUser._id, 
+        userName: clickedUser.name,
+        filterDate: dateStr,
+        dayLabel: day, // 'today', 'yesterday', or 'tomorrow'
+        leadIds,
+      } 
+    }))
+  }
+  
+  const visibleUsers = selectedUser === 'all' ? users : users.filter(u => u._id === selectedUser)
+
+  // Summary totals across all visible users
+  const totals = visibleUsers.reduce((acc, u) => {
+    const d = reportData[u._id]
+    if (!d) return acc
+    acc.todayTotal   += d.today.total
+    acc.todayPending += d.today.pending
+    acc.todayDone    += d.today.done
+    return acc
+  }, { todayTotal: 0, todayPending: 0, todayDone: 0 })
 
   return (
     <div style={s.page}>
-      {/* Top bar */}
+      {/* Header */}
       <div style={s.topBar}>
         <div>
-          <h1 style={s.pageTitle}>Follow-Up Report</h1>
-          <p style={s.pageSubtitle}>Per-user follow-up summary for Today / Yesterday / Tomorrow</p>
+          <h1 style={s.pageTitle}>Follow-Up Reports</h1>
+          <p style={s.pageSubtitle}>Track daily follow-ups — Today · Yesterday · Tomorrow</p>
         </div>
         <div style={s.topActions}>
           {canViewAll && users.length > 1 && (
-            <select
-              style={s.userSelect}
-              value={selectedUser}
-              onChange={e => setSelectedUser(e.target.value)}
-            >
-              <option value="all">All Users</option>
-              {users.map(u => (
-                <option key={u._id} value={u._id}>{u.name}</option>
-              ))}
+            <select style={s.userSelect} value={selectedUser} onChange={e => setSelectedUser(e.target.value)}>
+              <option value="all">All Users ({users.length})</option>
+              {users.map(u => <option key={u._id} value={u._id}>{u.name}</option>)}
             </select>
           )}
-          <button style={s.refreshBtn} onClick={() => {
-            setLoading(true)
-            Promise.all(users.map(async u => ({ id: u._id, stats: await buildStats(u._id) })))
-              .then(results => {
-                const map = {}
-                results.forEach(r => { map[r.id] = r.stats })
-                setReportData(map)
-                setLoading(false)
-              })
-          }}>
+          <button style={s.refreshBtn} onClick={() => loadReports(users)}>
             <RefreshIcon style={{ fontSize: 16 }} />
             Refresh
           </button>
         </div>
       </div>
 
-      {loading ? (
-        <div style={{ padding: 60, textAlign: 'center', color: '#64748b', fontSize: 16 }}>
-          Loading report data...
+      {/* Summary strip */}
+      {!loading && visibleUsers.length > 0 && (
+        <div style={s.summaryStrip}>
+          <div style={s.summaryItem}>
+            <div style={s.summaryNum}>{visibleUsers.length}</div>
+            <div style={s.summaryLabel}>Users</div>
+          </div>
+          <div style={s.summaryDivider} />
+          <div style={s.summaryItem}>
+            <div style={{ ...s.summaryNum, color: '#ff5430' }}>{totals.todayTotal}</div>
+            <div style={s.summaryLabel}>Today's Total</div>
+          </div>
+          <div style={s.summaryDivider} />
+          <div style={s.summaryItem}>
+            <div style={{ ...s.summaryNum, color: '#ff6e4d' }}>{totals.todayPending}</div>
+            <div style={s.summaryLabel}>Pending</div>
+          </div>
+          <div style={s.summaryDivider} />
+          <div style={s.summaryItem}>
+            <div style={{ ...s.summaryNum, color: '#64748b' }}>{totals.todayDone}</div>
+            <div style={s.summaryLabel}>Done</div>
+          </div>
         </div>
+      )}
+
+      {loading ? (
+        <div style={{ padding: 80, textAlign: 'center', color: '#94a3b8', fontSize: 15 }}>
+          <div style={{ fontSize: 32, marginBottom: 12 }}>📊</div>
+          Loading report data…
+        </div>
+      ) : visibleUsers.length === 0 ? (
+        <div style={{ padding: 60, textAlign: 'center', color: '#94a3b8' }}>No users found.</div>
       ) : (
-        <div style={s.cardsGrid}>
+        <div style={s.rowsContainer}>
           {visibleUsers.map(u => (
-            <ReportCard
+            <ReportRow
               key={u._id}
+              onUserClick={handleUserClick}
               userData={{
-                user        : u,
-                stats       : reportData[u._id] || {
-                  today    : { total: 0, done: 0, pending: 0 },
-                  yesterday: { total: 0, done: 0, pending: 0 },
-                  tomorrow : { total: 0, done: 0, pending: 0 },
-                  rating   : 0,
-                },
-                adminRemark  : adminRemarks[u._id] || '',
+                user          : u,
+                stats         : reportData[u._id] || { today:{total:0,done:0,pending:0}, yesterday:{total:0,done:0,pending:0}, tomorrow:{total:0,done:0,pending:0}, rating:0 },
+                adminRemark   : adminRemarks[u._id] || '',
                 onRemarkChange: handleRemarkChange,
-                canEdit      : isAdmin,
+                canEdit       : isAdmin,
               }}
             />
           ))}
@@ -284,33 +390,34 @@ export default function Reports() {
   )
 }
 
-// ── Styles ──────────────────────────────────────────────────────────────────
+// ── Styles ─────────────────────────────────────────────────────────────────
 const s = {
   page: {
-    background: '#f0f2f5',
+    background: 'linear-gradient(135deg, #fef8f6 0%, #fff 100%)',
     minHeight: '100vh',
-    padding: '20px 24px',
-    fontFamily: "'Segoe UI', sans-serif",
+    padding: '28px',
+    fontFamily: "'Inter', 'Segoe UI', sans-serif",
   },
-
   topBar: {
     display: 'flex',
     justifyContent: 'space-between',
     alignItems: 'flex-start',
     marginBottom: 24,
     flexWrap: 'wrap',
-    gap: 12,
+    gap: 14,
   },
   pageTitle: {
-    fontSize: 22,
-    fontWeight: 700,
+    fontSize: 28,
+    fontWeight: 800,
     color: '#1e293b',
     margin: 0,
+    letterSpacing: '-0.02em',
   },
   pageSubtitle: {
     fontSize: 13,
     color: '#64748b',
-    margin: '4px 0 0 0',
+    margin: '6px 0 0',
+    fontWeight: 500,
   },
   topActions: {
     display: 'flex',
@@ -318,163 +425,240 @@ const s = {
     gap: 10,
   },
   userSelect: {
-    height: 38,
-    padding: '0 12px',
-    border: '1px solid #e2e8f0',
-    borderRadius: 8,
+    height: 42,
+    padding: '0 14px',
+    border: '1.5px solid #e2e8f0',
+    borderRadius: 12,
     fontSize: 13,
     background: '#fff',
     color: '#374151',
     cursor: 'pointer',
-    minWidth: 160,
+    minWidth: 200,
+    outline: 'none',
+    fontWeight: 600,
+    transition: 'all 0.2s',
   },
   refreshBtn: {
     display: 'flex',
     alignItems: 'center',
-    gap: 6,
-    height: 38,
-    padding: '0 16px',
-    border: '1px solid #e2e8f0',
-    borderRadius: 8,
-    background: '#fff',
+    gap: 7,
+    height: 42,
+    padding: '0 20px',
+    border: 'none',
+    borderRadius: 12,
+    background: 'linear-gradient(135deg, #ff5430, #ff6e4d)',
     fontSize: 13,
-    color: '#374151',
+    color: '#fff',
     cursor: 'pointer',
-    fontWeight: 500,
+    fontWeight: 700,
+    boxShadow: '0 2px 8px rgba(255, 84, 48, 0.25)',
+    transition: 'all 0.2s',
   },
 
-  cardsGrid: {
-    display: 'grid',
-    gridTemplateColumns: 'repeat(auto-fill, minmax(300px, 1fr))',
-    gap: 20,
-  },
-
-  // Card
-  card: {
+  // Summary strip
+  summaryStrip: {
     background: '#fff',
-    border: '1px solid #d1d5db',
-    borderRadius: 4,
-    overflow: 'hidden',
-    fontSize: 13,
-    color: '#1e293b',
+    borderRadius: 16,
+    border: '1px solid #f1f5f9',
+    display: 'flex',
+    alignItems: 'center',
+    padding: '20px 32px',
+    marginBottom: 28,
+    gap: 0,
+    boxShadow: '0 2px 12px rgba(0,0,0,0.04)',
   },
-  cardHeader: {
-    background: '#fff',
-    border: '1px solid #d1d5db',
+  summaryItem: {
+    flex: 1,
     textAlign: 'center',
-    padding: '8px 0',
-    fontWeight: 700,
-    fontSize: 13,
-    letterSpacing: '0.05em',
+  },
+  summaryNum: {
+    fontSize: 32,
+    fontWeight: 800,
     color: '#1e293b',
+    lineHeight: 1,
+    letterSpacing: '-0.02em',
   },
-
-  infoTable: {
-    width: '100%',
-    borderCollapse: 'collapse',
-    borderTop: '1px solid #d1d5db',
-  },
-
-  infoLabel: {
-    padding: '6px 10px',
-    fontWeight: 700,
-    fontSize: 12,
-    color: '#374151',
-    width: '30%',
-    borderRight: '1px solid #d1d5db',
-    borderBottom: '1px solid #d1d5db',
-    background: '#f9fafb',
-  },
-  infoValue: {
-    padding: '6px 10px',
-    fontSize: 12,
-    color: '#1e293b',
-    borderBottom: '1px solid #d1d5db',
-    fontWeight: 500,
-  },
-
-  pendingBanner: {
-    background: '#fef08a',
-    textAlign: 'center',
-    padding: '7px 0',
-    fontWeight: 700,
-    fontSize: 12,
-    color: '#713f12',
-    borderTop: '1px solid #d1d5db',
-    borderBottom: '1px solid #d1d5db',
-  },
-
-  statsTable: {
-    width: '100%',
-    borderCollapse: 'collapse',
-    borderTop: '1px solid #d1d5db',
-  },
-  th: {
-    padding: '5px 8px',
-    fontWeight: 700,
+  summaryLabel: {
     fontSize: 11,
-    textAlign: 'center',
-    color: '#374151',
-    background: '#f9fafb',
-    border: '1px solid #d1d5db',
-  },
-  td: {
-    padding: '6px 8px',
-    textAlign: 'center',
-    fontSize: 13,
     fontWeight: 600,
-    color: '#1e293b',
-    border: '1px solid #d1d5db',
+    color: '#94a3b8',
+    textTransform: 'uppercase',
+    letterSpacing: '0.06em',
+    marginTop: 6,
+  },
+  summaryDivider: {
+    width: 1,
+    height: 44,
+    background: '#f1f5f9',
   },
 
-  ratingsRow: {
+  // Rows Container
+  rowsContainer: {
+    display: 'flex',
+    flexDirection: 'column',
+    gap: 16,
+  },
+
+  // Single Row
+  row: {
+    background: '#fff',
+    borderRadius: 16,
+    border: '1px solid #f1f5f9',
+    padding: '20px 24px',
+    display: 'flex',
+    alignItems: 'center',
+    gap: 24,
+    boxShadow: '0 2px 12px rgba(0,0,0,0.04)',
+    transition: 'all 0.2s',
+    cursor: 'pointer',
+    position: 'relative',
+  },
+
+  // Agent Info Section
+  agentInfo: {
     display: 'flex',
     alignItems: 'center',
     gap: 12,
-    padding: '8px 10px',
-    borderTop: '1px solid #d1d5db',
+    minWidth: 240,
+    flex: '0 0 240px',
   },
-  ratingLabel: {
-    fontWeight: 700,
-    fontSize: 11,
-    color: '#374151',
-    minWidth: 60,
-  },
-  stars: {
-    display: 'flex',
-    gap: 2,
-  },
-
-  noteRow: {
+  avatar: {
+    width: 48,
+    height: 48,
+    borderRadius: '50%',
     display: 'flex',
     alignItems: 'center',
-    gap: 10,
-    padding: '8px 10px',
-    borderTop: '1px solid #d1d5db',
-    minHeight: 40,
+    justifyContent: 'center',
+    fontSize: 20,
+    fontWeight: 800,
+    color: '#fff',
+    flexShrink: 0,
+    border: '2px solid rgba(255,255,255,0.3)',
   },
-  noteLabel: {
+  agentName: {
+    fontSize: 15,
     fontWeight: 700,
+    color: '#1e293b',
+    letterSpacing: '0.01em',
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+    whiteSpace: 'nowrap',
+  },
+  agentMeta: {
     fontSize: 11,
-    color: '#374151',
-    minWidth: 60,
+    color: '#64748b',
+    display: 'flex',
+    alignItems: 'center',
+    gap: 4,
+    fontWeight: 500,
+    marginTop: 2,
+  },
+  roleBadge: {
+    fontSize: 10,
+    fontWeight: 700,
+    padding: '4px 10px',
+    borderRadius: 20,
+    textTransform: 'uppercase',
+    letterSpacing: '0.05em',
     flexShrink: 0,
   },
-  noteInput: {
+
+  // Stat Group
+  statGroup: {
     flex: 1,
-    border: '1px solid #e2e8f0',
-    borderRadius: 4,
-    padding: '4px 8px',
-    fontSize: 12,
+    minWidth: 160,
+  },
+  statGroupLabel: {
+    fontSize: 9,
+    fontWeight: 800,
+    letterSpacing: '0.08em',
+    textTransform: 'uppercase',
+    marginBottom: 8,
+    opacity: 0.8,
+  },
+  statRow: {
+    display: 'flex',
+    alignItems: 'center',
+    gap: 0,
+    background: '#fafbfc',
+    borderRadius: 10,
+    padding: '8px 0',
+    border: '1px solid #f1f5f9',
+  },
+  statItem: {
+    flex: 1,
+    textAlign: 'center',
+  },
+  statValue: {
+    fontSize: 22,
+    fontWeight: 800,
+    lineHeight: 1,
+    letterSpacing: '-0.01em',
+  },
+  statLabel: {
+    fontSize: 9,
+    fontWeight: 600,
+    color: '#94a3b8',
+    textTransform: 'uppercase',
+    letterSpacing: '0.05em',
+    marginTop: 4,
+  },
+  statDivider: {
+    width: 1,
+    height: 30,
+    background: '#e2e8f0',
+  },
+
+  // Meta Section (Rating & Note)
+  metaSection: {
+    display: 'flex',
+    flexDirection: 'column',
+    gap: 12,
+    minWidth: 200,
+    flex: '0 0 200px',
+  },
+  ratingBlock: {
+    display: 'flex',
+    flexDirection: 'column',
+    alignItems: 'flex-start',
+  },
+  ratingLabel: {
+    fontSize: 9,
+    fontWeight: 800,
+    color: '#64748b',
+    letterSpacing: '0.08em',
+    textTransform: 'uppercase',
+    marginBottom: 2,
+  },
+  noteBlock: {
+    display: 'flex',
+    flexDirection: 'column',
+  },
+  noteLabel: {
+    fontSize: 9,
+    fontWeight: 800,
+    color: '#64748b',
+    letterSpacing: '0.08em',
+    textTransform: 'uppercase',
+    marginBottom: 6,
+  },
+  noteInput: {
+    width: '100%',
+    border: '1.5px solid #e2e8f0',
+    borderRadius: 8,
+    padding: '6px 10px',
+    fontSize: 11,
     color: '#374151',
     outline: 'none',
-    background: '#fff',
-    cursor: 'text',
-    pointerEvents: 'auto',
+    background: '#fafbfc',
+    fontWeight: 500,
   },
   noteText: {
-    fontSize: 12,
-    color: '#374151',
-    flex: 1,
+    fontSize: 11,
+    fontWeight: 500,
+  },
+
+  statsBlock: {
+    padding: '16px 16px 6px',
   },
 }

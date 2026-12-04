@@ -1,5 +1,4 @@
 import { useState, useRef, useEffect } from 'react'
-const useIsMobile = () => { const [m,setM]=useState(window.innerWidth<=768); useEffect(()=>{const h=()=>setM(window.innerWidth<=768);window.addEventListener('resize',h);return()=>window.removeEventListener('resize',h)},[]);return m; }
 import { useCall } from '../context/CallContext'
 import CallEndIcon from '@mui/icons-material/CallEnd'
 import UploadFileIcon from '@mui/icons-material/UploadFile'
@@ -25,6 +24,17 @@ const QUALITY   = ['Excellent', 'Good', 'Fair', 'Poor']
 const SENTIMENT = ['Positive', 'Neutral', 'Negative']
 
 export default function ActiveCallBar() {
+  // local hook: detects small viewport to adjust layout
+  const useIsMobile = () => {
+    const [m, setM] = useState(window.innerWidth <= 768)
+    useEffect(() => {
+      const h = () => setM(window.innerWidth <= 768)
+      window.addEventListener('resize', h)
+      return () => window.removeEventListener('resize', h)
+    }, [])
+    return m
+  }
+
   const { activeCall, callStatus, duration, endCall, dismissCall } = useCall()
   const isMobile = useIsMobile()
 
@@ -39,8 +49,6 @@ export default function ActiveCallBar() {
   const [saving, setSaving]             = useState(false)
   const fileRef = useRef()
 
-  if (!activeCall) return null
-
   // Show one-time tooltip when a call starts to instruct user to keep page open
   useEffect(() => {
     try {
@@ -52,24 +60,20 @@ export default function ActiveCallBar() {
     } catch (e) {}
   }, [activeCall])
 
+  if (!activeCall) return null
+
   const handleEnd = async () => {
+    if (!activeCall) return
     setSaving(true)
     try {
-      // Run endCall in background and do not block UI. This ensures the call UI/timer is dismissed
-      // immediately even if MediaRecorder.onstop or upload hangs in background (mobile browsers can pause
-      // background JS while dialing). We still catch errors and notify if needed.
-      endCall({ outcome, notes, quality, sentiment, recordingFile })
-        .catch(err => {
-          console.error('Error ending call (background)', err)
-          try { alert('Error ending call: ' + (err.response?.data?.message || err.message || err)) } catch (e) {}
-        })
-
-      // Immediately dismiss UI so timer/recording indicator stops for the agent
+      // Await endCall so we can show immediate feedback to the user on success/failure
+      await endCall({ outcome, notes, quality, sentiment, recordingFile })
+      // Success — dismiss UI and close modal
       try { dismissCall() } catch (e) {}
+      try { alert('Call ended and saved successfully') } catch (e) {}
     } catch (err) {
-      console.error('Error initiating endCall', err)
+      console.error('End call failed', err)
       try { alert('Error ending call: ' + (err.response?.data?.message || err.message || err)) } catch (e) {}
-      try { dismissCall() } catch (e) {}
     } finally {
       setSaving(false)
       setShowEndModal(false)
@@ -80,11 +84,26 @@ export default function ActiveCallBar() {
     setTimeout(() => {
       try {
         if (document) {
-          // forcefully dismiss in case state didn't update
           dismissCall()
         }
       } catch (e) {}
     }, 5000)
+  }
+
+  // Debug: immediate force-end button to bypass modal (useful when modal button is blocked)
+  const handleImmediateEnd = async () => {
+    if (!activeCall) return
+    setSaving(true)
+    try {
+      await endCall({ outcome: 'other', notes: 'Force-ended via debug button', quality: 'Good', sentiment: 'Neutral' })
+      try { dismissCall() } catch (e) {}
+      try { alert('Call force-ended and saved') } catch (e) {}
+    } catch (err) {
+      console.error('Force end failed', err)
+      try { alert('Force end failed: ' + (err.response?.data?.message || err.message || err)) } catch (e) {}
+    } finally {
+      setSaving(false)
+    }
   }
 
   return (

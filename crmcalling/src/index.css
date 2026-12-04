@@ -178,3 +178,9 @@ input, select, textarea { font-family: inherit; outline: none; }
     scrollbar-width: none;
   }
 }
+
+@keyframes crmToastIn {
+  from { opacity: 0; transform: translateY(-8px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+

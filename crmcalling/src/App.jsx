@@ -1,10 +1,11 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useRef } from 'react'
 import { useAuth } from './context/AuthContext'
-import ActiveCallBar from './components/ActiveCallBar'
+import DialerDeviceSelector from './components/DialerDeviceSelector'
 
 import Login from './components/Login'
 import Dashboard from './components/Dashboard'
 import Leads from './components/Leads'
+import FollowUp from './components/FollowUp'
 import Dialer from './components/Dialer'
 import CallRecording from './components/CallRecording'
 import Reminders from './components/Reminders'
@@ -18,8 +19,8 @@ import Reports from './components/Reports'
 import CustomFields from './components/CustomFields'
 import Icon from './components/Icons'
 import AccessDenied from './components/AccessDenied'
-import { leadsAPI } from './services/api'
-import { ALL_NAV_PAGES, canAccessPage, firstAllowedPage } from './constants/permissions'
+import { leadsAPI, remindersAPI } from './services/api'
+import { NAV_PAGES, ALL_NAV_PAGES, canAccessPage, firstAllowedPage } from './constants/permissions'
 
 import MenuIcon from '@mui/icons-material/Menu'
 import NotificationsNoneIcon from '@mui/icons-material/NotificationsNone'
@@ -29,30 +30,62 @@ import LogoutIcon from '@mui/icons-material/Logout'
 import CloseIcon from '@mui/icons-material/Close'
 import MoreHorizIcon from '@mui/icons-material/MoreHoriz'
 
-const NAV = ALL_NAV_PAGES
+const NAV = NAV_PAGES
+const ACCESSIBLE_PAGES = ALL_NAV_PAGES
 
 const ACTIVE_PAGE_KEY = 'crm_active_page'
 
 // Bottom nav shows first 5 most-used items; rest accessible via "More" drawer
-const BOTTOM_NAV_ITEMS = ['Leads', 'Dialer', 'Reminders', 'Dashboard', 'More']
+const BOTTOM_NAV_ITEMS = ['Monitoring', 'Leads', 'Dialer', 'Dashboard', 'More']
 
 function App() {
   const { user, permissions, loading, isAuth, logout, can } = useAuth()
   const [active, setActive] = useState(() => {
     try {
+      // If a call-locked lead form is pending, force that page open after refresh
+      const pendingRaw = localStorage.getItem('crm_pending_call_lead_form')
+      if (pendingRaw) {
+        const pending = JSON.parse(pendingRaw)
+        if (pending?.locked && pending?.page && NAV.includes(pending.page)) {
+          return pending.page
+        }
+      }
       const saved = localStorage.getItem(ACTIVE_PAGE_KEY)
-      return (saved && NAV.includes(saved)) ? saved : 'Dashboard'
+      return (saved && ACCESSIBLE_PAGES.includes(saved)) ? saved : 'Monitoring'
     } catch (_) {
-      return 'Dashboard'
+        return 'Monitoring'
     }
   })
   const [sidebarOpen, setSidebarOpen] = useState(true)
+
+  const prevIsAuth = useRef(isAuth)
+  useEffect(() => {
+    if (!prevIsAuth.current && isAuth) {
+      setActive('Monitoring')
+      try {
+        localStorage.setItem(ACTIVE_PAGE_KEY, 'Monitoring')
+      } catch (e) {}
+    }
+    prevIsAuth.current = isAuth
+  }, [isAuth])
   const [drawerOpen, setDrawerOpen] = useState(false)
   const [isMobile, setIsMobile] = useState(false)
   const [showGlobalLeadModal, setShowGlobalLeadModal] = useState(false)
   const [leadForm, setLeadForm] = useState({ name: '', phone: '', email: '', status: 'New', priority: 'Medium', source: 'Other' })
   const [savingLead, setSavingLead] = useState(false)
   const [userDropdownOpen, setUserDropdownOpen] = useState(false)
+
+  const [bellDropdownOpen, setBellDropdownOpen] = useState(false)
+  const [recentReminders, setRecentReminders] = useState([])
+  const [loadingReminders, setLoadingReminders] = useState(false)
+  const [globalFontScale, setGlobalFontScale] = useState(Number(localStorage.getItem('crm_fontScale')) || 1)
+
+  useEffect(() => {
+    localStorage.setItem('crm_fontScale', globalFontScale)
+  }, [globalFontScale])
+
+  // Track navigation history for back button
+  const navigationHistoryRef = useRef([active])
 
   useEffect(() => {
     const mq = window.matchMedia('(max-width: 768px)')
@@ -73,12 +106,35 @@ function App() {
       if (!e.target.closest('[data-user-dropdown]')) {
         setUserDropdownOpen(false)
       }
+      if (!e.target.closest('[data-bell-dropdown]')) {
+        setBellDropdownOpen(false)
+      }
     }
-    if (userDropdownOpen) {
+    if (userDropdownOpen || bellDropdownOpen) {
       document.addEventListener('click', handleClickOutside)
       return () => document.removeEventListener('click', handleClickOutside)
     }
-  }, [userDropdownOpen])
+  }, [userDropdownOpen, bellDropdownOpen])
+
+  useEffect(() => {
+    if (bellDropdownOpen && recentReminders.length === 0) {
+      fetchRecentReminders()
+    }
+  }, [bellDropdownOpen])
+
+  const fetchRecentReminders = async () => {
+    setLoadingReminders(true)
+    try {
+      const res = await remindersAPI.getAll({ limit: 5, status: 'Pending' })
+      if (res.data?.data) {
+        setRecentReminders(res.data.data)
+      }
+    } catch (err) {
+      console.error('Failed to fetch recent reminders')
+    } finally {
+      setLoadingReminders(false)
+    }
+  }
 
   // Scroll content to top on every page change
   useEffect(() => {
@@ -86,9 +142,17 @@ function App() {
     if (contentEl) contentEl.scrollTop = 0
   }, [active])
 
-  // Remember last visited page across full reloads
+  // Remember last visited page across full reloads and manage browser history
   useEffect(() => {
     localStorage.setItem(ACTIVE_PAGE_KEY, active)
+    // Push history state for back button support (unless it's the initial load)
+    if (window.history.state?.page) {
+      // We already have a history state, push a new one
+      window.history.pushState({ page: active, from: window.history.state.page }, '', '')
+    } else {
+      // Initial load or no state yet, use replaceState
+      window.history.replaceState({ page: active }, '', '')
+    }
   }, [active])
 
   // Restore saved page and enforce permission-based access
@@ -97,14 +161,110 @@ function App() {
 
     let saved = 'Dashboard'
     try {
-      const s = localStorage.getItem(ACTIVE_PAGE_KEY)
-      if (s && NAV.includes(s)) saved = s
-    } catch (_) {}
+      const pendingRaw = localStorage.getItem('crm_pending_call_lead_form')
+      if (pendingRaw) {
+        const pending = JSON.parse(pendingRaw)
+        if (pending?.locked && pending?.page && NAV.includes(pending.page)) {
+          saved = pending.page
+        }
+      }
+      if (saved === 'Dashboard') {
+        const s = localStorage.getItem(ACTIVE_PAGE_KEY)
+        if (s && ACCESSIBLE_PAGES.includes(s)) saved = s
+      }
+    } catch (_) { }
 
     const fallback = firstAllowedPage(permissions) || 'Dashboard'
     const page = canAccessPage(permissions, saved) ? saved : fallback
     setActive(page)
   }, [user, loading, permissions])
+
+  // Listen for navigation to Leads with user filter
+  useEffect(() => {
+    const handleNavigateToLeads = (event) => {
+      const { userId, userName } = event.detail
+      console.log(`Navigating to Leads for user: ${userName} (${userId})`)
+
+      // Store the filter in sessionStorage so Leads can pick it up
+      sessionStorage.setItem('leadsFilterOwner', userId)
+      sessionStorage.setItem('leadsFilterOwnerName', userName)
+
+      // Just navigate - history will be handled by the active state change
+      setActive('Leads')
+    }
+
+    const handleNavigateToFollowUp = (event) => {
+      const { userId, userName, filterDate, dayLabel, leadIds } = event.detail || {}
+      console.log(`Navigating to Follow-Up for user: ${userName} (${userId}) date=${filterDate} day=${dayLabel} ids=${leadIds?.length || 0}`)
+
+      // Store the filter in sessionStorage so Follow-Up can pick it up (incl. Strict Mode remount)
+      const payload = {
+        userId: userId || null,
+        userName: userName || '',
+        filterDate: filterDate || null,
+        dayLabel: dayLabel || '',
+        leadIds: Array.isArray(leadIds) ? leadIds : [],
+      }
+      try {
+        sessionStorage.setItem('followUpNavPayload', JSON.stringify(payload))
+      } catch (_) {}
+      if (userId) {
+        sessionStorage.setItem('followUpFilterOwner', userId)
+        sessionStorage.setItem('followUpFilterOwnerName', userName || '')
+      }
+      if (filterDate) {
+        sessionStorage.setItem('followUpFilterDate', filterDate)
+        sessionStorage.setItem('followUpFilterDayLabel', dayLabel || '')
+      }
+      if (Array.isArray(leadIds) && leadIds.length > 0) {
+        sessionStorage.setItem('followUpFilterLeadIds', JSON.stringify(leadIds))
+      } else {
+        sessionStorage.removeItem('followUpFilterLeadIds')
+      }
+
+      // Just navigate - history will be handled by the active state change
+      setActive('Follow-Up')
+    }
+
+    // Handle browser back/forward buttons
+    const handlePopState = (event) => {
+      console.log('popstate event:', event.state)
+      console.log('current active page:', active)
+
+      // Determine which page to navigate to
+      let targetPage = null
+
+      if (event.state?.page) {
+        // Navigate to the page stored in history state
+        targetPage = event.state.page
+        console.log('Navigating to state.page:', targetPage)
+      } else {
+        // No state - this means we went back before the SPA initialized
+        // Default to Reports or first allowed page
+        targetPage = firstAllowedPage(permissions) || 'Dashboard'
+        console.log('No state found, using fallback:', targetPage)
+      }
+
+      // Verify the target page is accessible
+      if (!canAccessPage(permissions, targetPage)) {
+        console.log('Target page not accessible, using fallback')
+        targetPage = firstAllowedPage(permissions) || 'Dashboard'
+      }
+
+      console.log('Final target page:', targetPage)
+      setActive(targetPage)
+    }
+
+    window.addEventListener('navigateToLeadsWithUser', handleNavigateToLeads)
+    window.addEventListener('navigateToFollowUpWithUser', handleNavigateToFollowUp)
+    window.addEventListener('popstate', handlePopState)
+
+    return () => {
+      window.removeEventListener('navigateToLeadsWithUser', handleNavigateToLeads)
+      window.removeEventListener('navigateToFollowUpWithUser', handleNavigateToFollowUp)
+      window.removeEventListener('popstate', handlePopState)
+    }
+  }, [active, permissions])
 
   if (loading) return (
     <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', minHeight: '100vh', background: '#f5f7fb' }}>
@@ -122,20 +282,21 @@ function App() {
       return <AccessDenied page={active} />
     }
     switch (active) {
-      case 'Dashboard':   return <Dashboard />
-      case 'Leads':       return <Leads />
-      case 'Dialer':      return <Dialer />
-      case 'Recordings':  return <CallRecording />
-      case 'Reminders':   return <Reminders />
-      case 'Timeline':    return <Timeline />
-      case 'Caller ID':   return <CallerID />
-      case 'Calling':     return <Calling />
-      case 'Team':        return <Team />
-      case 'Roles':       return <Roles />
-      case 'Monitoring':  return <Monitoring />
-      case 'Reports':     return <Reports />
+      case 'Dashboard': return <Dashboard />
+      case 'Leads': return <Leads />
+      case 'Follow-Up': return <FollowUp />
+      case 'Dialer': return <Dialer />
+      case 'Recordings': return <CallRecording />
+      case 'Reminders': return <Reminders />
+      case 'Timeline': return <Timeline />
+      case 'Caller ID': return <CallerID />
+      case 'Calling': return <Calling />
+      case 'Team': return <Team />
+      case 'Roles': return <Roles />
+      case 'Monitoring': return <Monitoring />
+      case 'Reports': return <Reports />
       case 'Form Fields': return <CustomFields />
-      default:            return <Dashboard />
+      default: return <Monitoring />
     }
   }
 
@@ -156,6 +317,16 @@ function App() {
 
   const goToPage = (n) => {
     if (n !== 'More' && !canAccessPage(permissions, n)) return
+    try {
+      const pendingRaw = localStorage.getItem('crm_pending_call_lead_form')
+      if (pendingRaw) {
+        const pending = JSON.parse(pendingRaw)
+        if (pending?.locked && pending?.page && n !== pending.page && n !== 'More') {
+          alert('Pehle call wala lead form save/update karein. Page change nahi kar sakte.')
+          return
+        }
+      }
+    } catch (_) { }
     setActive(n)
   }
 
@@ -190,22 +361,22 @@ function App() {
           </div>
 
           <nav style={styles.nav}>
-            {navItems.map((n) => (
+            {navItems.filter(n => n !== 'Dashboard').map((n) => (
               <button
                 key={n}
                 onClick={() => goToPage(n)}
                 title={!sidebarOpen ? n : ''}
                 style={{
                   ...styles.navItem,
-                  ...(active === n ? styles.activeNav : {}),
+                  ...((active === n || (n === 'Leads' && active === 'Follow-Up')) ? styles.activeNav : {}),
                   justifyContent: sidebarOpen ? 'flex-start' : 'center',
                 }}
               >
-                <span style={styles.iconWrap}><Icon name={n} active={active === n} /></span>
+                <span style={styles.iconWrap}><Icon name={n} active={active === n || (n === 'Leads' && active === 'Follow-Up')} /></span>
                 {sidebarOpen && (
-                  <span style={{ ...styles.navLabel, ...(active === n ? styles.activeLabel : {}) }}>
-                    {n}
-                  </span>
+                  <span style={{ ...styles.navLabel, ...((active === n || (n === 'Leads' && active === 'Follow-Up')) ? styles.activeLabel : {}) }}>
+                      {(n === 'Caller ID' ? 'Call Logs' : n === 'Monitoring' ? 'Dashboard' : n).toUpperCase()}
+                    </span>
                 )}
               </button>
             ))}
@@ -236,7 +407,7 @@ function App() {
               </button>
             </div>
             <nav style={{ ...styles.nav, padding: '16px 12px' }}>
-              {navItems.map((n) => (
+              {navItems.filter(n => n !== 'Dashboard').map((n) => (
                 <button
                   key={n}
                   onClick={() => handleNavClick(n)}
@@ -247,9 +418,11 @@ function App() {
                   }}
                 >
                   <span style={styles.iconWrap}><Icon name={n} active={active === n} /></span>
-                  <span style={{ ...styles.navLabel, ...(active === n ? styles.activeLabel : {}) }}>{n}</span>
+                  <span style={{ ...styles.navLabel, ...(active === n ? styles.activeLabel : {}) }}>
+                      {(n === 'Caller ID' ? 'Call Logs' : n === 'Monitoring' ? 'Dashboard' : n).toUpperCase()}
+                    </span>
                 </button>
-                ))}
+              ))}
             </nav>
             <div style={{ padding: '16px 12px', marginTop: 'auto' }}>
               <button onClick={logout} style={{ ...styles.navItem, justifyContent: 'flex-start', color: '#ef4444', width: '100%' }}>
@@ -278,6 +451,30 @@ function App() {
           </div>
 
           <div style={styles.headerRight}>
+            {/* FONT SIZE CONTROLS */}
+            <div style={{ display: 'flex', gap: '8px', alignItems: 'center', marginRight: '8px', background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: '6px', padding: '4px 8px' }}>
+              <span style={{ fontSize: '12px', color: '#64748b', fontWeight: '600' }}>Font</span>
+              <button 
+                type="button"
+                onClick={() => setGlobalFontScale(prev => Number(Math.max(0.7, prev - 0.1).toFixed(1)))} 
+                style={{ background: 'none', border: 'none', cursor: 'pointer', padding: '0 4px', fontSize: '14px', color: '#475569', fontWeight: 'bold' }}
+                title="Decrease font size"
+              >
+                -
+              </button>
+              <span style={{ fontSize: '12px', color: '#ef4444', fontWeight: 'bold', width: '36px', textAlign: 'center' }}>
+                {Math.round(globalFontScale * 100)}%
+              </span>
+              <button 
+                type="button"
+                onClick={() => setGlobalFontScale(prev => Number(Math.min(1.5, prev + 0.1).toFixed(1)))} 
+                style={{ background: 'none', border: 'none', cursor: 'pointer', padding: '0 4px', fontSize: '14px', color: '#475569', fontWeight: 'bold' }}
+                title="Increase font size"
+              >
+                +
+              </button>
+            </div>
+            {!isMobile && <DialerDeviceSelector />}
             {can('leads_create') && (
               <button
                 style={{ ...styles.circleBtn, background: '#ff5430', color: '#fff', border: 'none' }}
@@ -287,13 +484,63 @@ function App() {
                 <AddIcon style={{ fontSize: '22px' }} />
               </button>
             )}
-            <button style={styles.circleBtn}>
-              <NotificationsNoneIcon style={{ fontSize: '22px' }} />
-              <span style={styles.notificationDot} />
-            </button>
+
+            <div style={{ position: 'relative', overflow: 'visible' }} data-bell-dropdown>
+              <button
+                style={{ ...styles.circleBtn, background: bellDropdownOpen ? '#f1f5f9' : '#ffffff' }}
+                onClick={() => setBellDropdownOpen(!bellDropdownOpen)}
+              >
+                <NotificationsNoneIcon style={{ fontSize: '22px' }} />
+                {recentReminders.length > 0 && <span style={styles.notificationDot} />}
+              </button>
+
+              {bellDropdownOpen && (
+                <div style={{ ...styles.dropdown, right: 0, minWidth: '300px' }}>
+                  <div style={{ padding: '12px 16px', borderBottom: '1px solid #e2e8f0', fontWeight: 'bold', display: 'flex', justifyContent: 'space-between' }}>
+                    <span>Recent Reminders</span>
+                    <span
+                      style={{ color: '#3b82f6', fontSize: '12px', cursor: 'pointer', fontWeight: '600' }}
+                      onClick={() => {
+                        goToPage('Reminders')
+                        setBellDropdownOpen(false)
+                      }}
+                    >
+                      View All
+                    </span>
+                  </div>
+                  <div style={{ maxHeight: '320px', overflowY: 'auto' }}>
+                    {loadingReminders ? (
+                      <div style={{ padding: '16px', textAlign: 'center', color: '#94a3b8', fontSize: '13px' }}>Loading...</div>
+                    ) : recentReminders.length === 0 ? (
+                      <div style={{ padding: '24px 16px', textAlign: 'center', color: '#94a3b8', fontSize: '13px' }}>
+                        No pending reminders
+                      </div>
+                    ) : (
+                      recentReminders.map(rem => (
+                        <div
+                          key={rem._id}
+                          style={{ padding: '12px 16px', borderBottom: '1px solid #f1f5f9', cursor: 'pointer' }}
+                          onClick={() => {
+                            goToPage('Reminders')
+                            setBellDropdownOpen(false)
+                          }}
+                        >
+                          <div style={{ fontSize: '13px', fontWeight: '600', color: '#1e293b', marginBottom: '4px' }}>{rem.text}</div>
+                          <div style={{ fontSize: '11px', color: '#64748b', display: 'flex', justifyContent: 'space-between' }}>
+                            <span style={{ color: rem.priority === 'High' ? '#ef4444' : '#64748b' }}>{rem.priority} Priority</span>
+                            <span>{new Date(rem.dueDate).toLocaleDateString()}</span>
+                          </div>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+
             <div style={{ position: 'relative', overflow: 'visible' }} data-user-dropdown>
-              <div 
-                style={{ ...styles.userBox, cursor: 'pointer' }} 
+              <div
+                style={{ ...styles.userBox, cursor: 'pointer' }}
                 onClick={() => setUserDropdownOpen(!userDropdownOpen)}
               >
                 {!isMobile && (
@@ -311,7 +558,7 @@ function App() {
                     <div style={styles.dropdownSubtext}>{user?.company || ''}</div>
                   </div>
                   <div style={styles.dropdownDivider} />
-                  <button 
+                  <button
                     onClick={() => {
                       logout()
                       setUserDropdownOpen(false)
@@ -328,15 +575,13 @@ function App() {
         </header>
 
         {/* Page content */}
-        <div data-content-scroll style={styles.content}>{renderContent()}</div>
+        <div data-content-scroll style={{ ...styles.content, zoom: globalFontScale }}>{renderContent()}</div>
       </main>
-
-      <ActiveCallBar />
 
       {/* ── Bottom Nav (mobile only) ──────────────────────────── */}
       {isMobile && (
         <nav className="bottom-nav">
-          {mobileNavItems.map((n) => (
+          {mobileNavItems.filter(n => n !== 'Dashboard').map((n) => (
             <button
               key={n}
               className={`bottom-nav-item${active === n || (n === 'More' && drawerOpen) ? ' active' : ''}`}
@@ -346,7 +591,7 @@ function App() {
                 ? <MoreHorizIcon />
                 : <Icon name={n} active={active === n} />
               }
-              <span>{n}</span>
+              <span>{(n === 'Caller ID' ? 'Call Logs' : n === 'Monitoring' ? 'Dashboard' : n).toUpperCase()}</span>
             </button>
           ))}
         </nav>
@@ -415,7 +660,7 @@ const styles = {
   navItem: { height: '50px', border: 'none', background: 'transparent', borderRadius: '12px', display: 'flex', alignItems: 'center', gap: '12px', padding: '0 16px', cursor: 'pointer', transition: 'all 0.2s' },
   activeNav: { background: '#fff1ec', color: '#ff5430' },
   iconWrap: { width: '24px', height: '24px', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 },
-  navLabel: { fontSize: '14px', fontWeight: '600', color: '#64748b', whiteSpace: 'nowrap' },
+  navLabel: { fontSize: '14px', fontWeight: '700', fontFamily: '"Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif', color: '#475569', whiteSpace: 'nowrap' },
   activeLabel: { color: '#ff5430' },
   main: { flex: 1, display: 'flex', flexDirection: 'column', minWidth: 0, height: '100vh', marginTop: '64px', overflow: 'visible' },
   header: { height: '64px', background: '#ffffff', borderBottom: '1px solid #e2e8f0', display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexShrink: 0, zIndex: 1000, position: 'fixed', top: 0, left: 0, right: 0, overflow: 'visible' },

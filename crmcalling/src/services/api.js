@@ -1,6 +1,6 @@
 import axios from 'axios'
 
-const BASE_URL = import.meta.env.VITE_API_URL || '/api'
+const BASE_URL = import.meta.env.VITE_API_URL || 'https://ashok-crm.onrender.com/api'
 
 // Axios instance
 const api = axios.create({
@@ -30,43 +30,54 @@ api.interceptors.response.use(
 
 /* ─── Auth ─────────────────────────────────────── */
 export const authAPI = {
-  login: (data)    => api.post('/auth/login', data),
+  login: (data) => api.post('/auth/login', data),
   register: (data) => api.post('/auth/register', data),
-  getMe: ()        => api.get('/auth/me'),
+  getMe: () => api.get('/auth/me'),
   updateMe: (data) => api.put('/auth/me', data),
-  logout: ()       => api.post('/auth/logout'),
+  logout: () => api.post('/auth/logout'),
 }
 
 /* ─── Team / Users ──────────────────────────────── */
 export const teamAPI = {
-  getAll:           (params)              => api.get('/users', { params }),
-  update:           (id, data)            => api.put(`/users/${id}`, data),
-  resetPassword:    (id, password)        => api.put(`/users/${id}/password`, { password }),
+  getAll: (params) => api.get('/users', { params }),
+  update: (id, data) => api.put(`/users/${id}`, data),
+  resetPassword: (id, password) => api.put(`/users/${id}/password`, { password }),
   bulkReassignRole: (fromRoleId, toRoleId) => api.put('/users/action/bulk-reassign-role', { fromRoleId, toRoleId }),
+  delete: (id) => api.delete(`/users/${id}`),
 }
 
 /* ─── Leads ─────────────────────────────────────── */
 export const leadsAPI = {
   getAll: (params) => api.get('/leads', { params }),
-  getOwners: ()    => api.get('/leads/owners'),
+  getOwners: () => api.get('/leads/owners'),
   getFunnelStats: () => api.get('/leads/funnel-stats'),
-  getOne: (id)     => api.get(`/leads/${id}`),
-  getById: (id)    => api.get(`/leads/${id}`),
-  create: (data)   => api.post('/leads', data),
-  update: (id, d)  => api.put(`/leads/${id}`, d),
-  delete: (id)     => api.delete(`/leads/${id}`),
-  bulkCreate: (d)  => api.post('/leads/bulk', d),
+  getOne: (id) => api.get(`/leads/${id}`),
+  getById: (id) => api.get(`/leads/${id}`),
+  create: (data) => api.post('/leads', data),
+  update: (id, d) => api.put(`/leads/${id}`, d),
+  delete: (id) => api.delete(`/leads/${id}`),
+  bulkCreate: (d) => api.post('/leads/bulk', d),
   syncRecordings: (id, recordings) => api.post(`/leads/${id}/sync-recordings`, { recordings }),
   getRecordings: (id) => api.get(`/leads/${id}/recordings`),
 }
 
+/* ─── Mobile devices / dial commands ────────────── */
+export const mobileAPI = {
+  getDevices: () => api.get('/mobile/devices'),
+  createDialCommand: (deviceId, data) => api.post(`/mobile/devices/${deviceId}/commands`, data),
+  getPendingCommands: (deviceId) => api.get(`/mobile/devices/${deviceId}/commands/pending`),
+}
+
 /* ─── Calls ─────────────────────────────────────── */
 export const callsAPI = {
-  getAll: (params)         => api.get('/calls', { params }),
-  getOne: (id)             => api.get(`/calls/${id}`),
-  initiate: (data)         => api.post('/calls/initiate', data),
-  end: (id, data)          => api.put(`/calls/${id}/end`, data),
-  delete: (id)             => api.delete(`/calls/${id}`),
+  getAll: (params) => api.get('/calls', { params }),
+  getOne: (id) => api.get(`/calls/${id}`),
+  initiate: (data) => api.post('/calls/initiate', {
+    ...data,
+    clientApiKey: import.meta.env.VITE_CLIENT_API_KEY
+  }),
+  end: (id, data) => api.put(`/calls/${id}/end`, data),
+  delete: (id) => api.delete(`/calls/${id}`),
   uploadRecording: (id, formData) => api.put(`/calls/${id}/recording`, formData, {
     // Do not force Content-Type here so the browser/axios can set the multipart boundary automatically
     headers: { 'Content-Type': undefined },
@@ -78,7 +89,7 @@ export const callsAPI = {
     formData.append('fromDate', fromDate)
     formData.append('toDate', toDate)
     formData.append('mobileNumber', mobileNumber)
-    
+
     try {
       return axios.post('https://www.apps.apimis.co.in/api/getAllCallRecords', formData, {
         headers: { 'Content-Type': 'multipart/form-data' },
@@ -86,6 +97,27 @@ export const callsAPI = {
       })
     } catch (error) {
       console.error('getExternalRecords error:', {
+        status: error.response?.status,
+        statusText: error.response?.statusText,
+        message: error.message,
+        data: error.response?.data,
+      })
+      throw error
+    }
+  },
+  // Fetch recording URL from external APIMIS API
+  getExternalRecording: async (clientApiKey, mainUniqueId) => {
+    const formData = new FormData()
+    formData.append('clientApiKey', clientApiKey)
+    formData.append('mainUniqueId', mainUniqueId)
+
+    try {
+      return axios.post('https://www.apps.apimis.co.in/api/get-call-recording', formData, {
+        headers: { 'Content-Type': 'multipart/form-data' },
+        timeout: 30000,
+      })
+    } catch (error) {
+      console.error('getExternalRecording error:', {
         status: error.response?.status,
         statusText: error.response?.statusText,
         message: error.message,
@@ -115,29 +147,29 @@ export const recordingsAPI = {
 /* ─── Reminders ─────────────────────────────────── */
 export const remindersAPI = {
   getAll: (params) => api.get('/reminders', { params }),
-  create: (data)   => api.post('/reminders', data),
-  update: (id, d)  => api.put(`/reminders/${id}`, d),
-  delete: (id)     => api.delete(`/reminders/${id}`),
+  create: (data) => api.post('/reminders', data),
+  update: (id, d) => api.put(`/reminders/${id}`, d),
+  delete: (id) => api.delete(`/reminders/${id}`),
 }
 
 /* ─── Timeline ───────────────────────────────────── */
 export const timelineAPI = {
   getAll: (params) => api.get('/timeline', { params }),
   getByLead: (leadId) => api.get('/timeline', { params: { leadId } }),
-  create: (data)   => api.post('/timeline', data),
-  delete: (id)     => api.delete(`/timeline/${id}`),
+  create: (data) => api.post('/timeline', data),
+  delete: (id) => api.delete(`/timeline/${id}`),
 }
 
 /* ─── Caller ID ──────────────────────────────────── */
 export const callerIdAPI = {
-  lookup: (number)  => api.post('/caller-id/lookup', { number }),
-  getHistory: (p)   => api.get('/caller-id/history', { params: p }),
+  lookup: (number) => api.post('/caller-id/lookup', { number }),
+  getHistory: (p) => api.get('/caller-id/history', { params: p }),
 }
 
 /* ─── Monitoring ─────────────────────────────────── */
 export const monitoringAPI = {
-  getAgents:       ()       => api.get('/monitoring/agents'),
-  updateMyStatus:  (status) => api.put('/monitoring/status', { status }),
+  getAgents: () => api.get('/monitoring/agents'),
+  updateMyStatus: (status) => api.put('/monitoring/status', { status }),
   updateAgentStatus: (id, s) => api.put(`/monitoring/agents/${id}/status`, { status: s }),
 }
 
@@ -145,6 +177,7 @@ export const monitoringAPI = {
 export const dashboardAPI = {
   getDashboard: (params) => api.get('/dashboard', { params }),
   getReports: (period) => api.get('/reports', { params: { period } }),
+  getFollowupSummary: (params) => api.get('/followup-summary', { params }),
 }
 
 /* ─── Settings ────────────────────────────────────────── */

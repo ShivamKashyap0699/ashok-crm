@@ -6,6 +6,8 @@ import FiberManualRecordIcon from '@mui/icons-material/FiberManualRecord'
 import NotificationsIcon from '@mui/icons-material/Notifications'
 import AccessTimeIcon from '@mui/icons-material/AccessTime'
 import ContactPhoneOutlinedIcon from '@mui/icons-material/ContactPhoneOutlined'
+import HistoryIcon from '@mui/icons-material/History'
+import ListAltIcon from '@mui/icons-material/ListAlt'
 import HeadsetIcon from '@mui/icons-material/Headset'
 import BarChartIcon from '@mui/icons-material/BarChart'
 import PeopleIcon from '@mui/icons-material/People'
@@ -29,7 +31,8 @@ export default function Icon({ name, className = '' }) {
     case 'Timeline':
       return <AccessTimeIcon style={style} className={className} />
     case 'Caller ID':
-      return <ContactPhoneOutlinedIcon style={style} className={className} />
+    case 'Call Logs':
+      return <ListAltIcon style={style} className={className} />
     case 'Monitoring':
       return <HeadsetIcon style={style} className={className} />
     case 'Reports':

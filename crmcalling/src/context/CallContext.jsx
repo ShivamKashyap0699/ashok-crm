@@ -1,5 +1,6 @@
 import { createContext, useContext, useState, useRef, useEffect } from 'react'
-import { callsAPI } from '../services/api'
+import { callsAPI, mobileAPI } from '../services/api'
+import { showToast } from '../components/Toast'
 
 const CallContext = createContext(null)
 
@@ -7,10 +8,51 @@ export function CallProvider({ children }) {
   const [activeCall, setActiveCall]   = useState(null) // { id, name, phone, startedAt }
   const [callStatus, setCallStatus]   = useState('idle') // idle | ringing | in_progress | ended
   const [duration, setDuration]       = useState(0)
+
+  // Dialer device / SIM selection (drives auto-dial on the paired phone)
+  const [devices, setDevices]                 = useState([])
+  const [selectedDeviceId, setSelectedDeviceId] = useState(() => localStorage.getItem('crm_dialer_deviceId') || '')
+  const [selectedSimSlot, setSelectedSimSlot]   = useState(() => {
+    const v = localStorage.getItem('crm_dialer_simSlot')
+    return v === null || v === '' ? null : Number(v)
+  })
+
   const timerRef = useRef(null)
   const mediaRecorderRef = useRef(null)
   const streamRef = useRef(null)
   const chunksRef = useRef([])
+
+  // Load the agent's registered phones so a target device can be picked
+  useEffect(() => {
+    if (!localStorage.getItem('crm_token')) return
+    mobileAPI.getDevices()
+      .then(res => {
+        const list = res.data?.devices || []
+        setDevices(list)
+        // Default to the first registered device if none chosen yet
+        if (!localStorage.getItem('crm_dialer_deviceId') && list[0]?.deviceId) {
+          setSelectedDeviceId(list[0].deviceId)
+        }
+      })
+      .catch(err => console.warn('Failed to load dialer devices', err))
+  }, [])
+
+  const selectDevice = (deviceId) => {
+    setSelectedDeviceId(deviceId || '')
+    if (deviceId) localStorage.setItem('crm_dialer_deviceId', deviceId)
+    else localStorage.removeItem('crm_dialer_deviceId')
+  }
+
+  const selectSimSlot = (slot) => {
+    if (slot === null || slot === undefined || slot === '') {
+      setSelectedSimSlot(null)
+      localStorage.removeItem('crm_dialer_simSlot')
+    } else {
+      const n = Number(slot)
+      setSelectedSimSlot(n)
+      localStorage.setItem('crm_dialer_simSlot', String(n))
+    }
+  }
 
   // Timer while in call
   useEffect(() => {
@@ -23,16 +65,64 @@ export function CallProvider({ children }) {
   }, [callStatus])
 
   // Start a call: create DB record and start recorder, then open native dialer
+  const openNativeDialer = (phone) => {
+    const tel = `tel:${phone.replace(/\s/g, '')}`
+    const isMobile = /Mobi|Android|iPhone|iPad|iPod/.test(navigator.userAgent || '')
+    const win = window.open(tel, '_blank')
+    if (!win) {
+      try {
+        showToast('Popup blocked. Use the Open Dialer button in the call bar.', 'error')
+      } catch (e) {}
+      return false
+    }
+    return true
+  }
+
   const startCall = async ({ leadId, phone, name }) => {
-    // Create call record in DB and attempt to start local recording before opening dialer
+    const useAutoDial = Boolean(selectedDeviceId)
+    let dialerOpened = false
+    let commandCreated = false
+
+    if (!useAutoDial) {
+      dialerOpened = openNativeDialer(phone)
+      if (!dialerOpened) {
+        try {
+          showToast('Unable to open phone dialer. Call the number from your phone.', 'error')
+        } catch (e) {}
+      }
+    }
+
     try {
       const res = await callsAPI.initiate({
         leadId,
         callerPhone: phone,
         callerName: name,
         direction: 'outbound',
+        ...(selectedDeviceId ? { deviceId: selectedDeviceId } : {}),
+        ...(selectedSimSlot !== null ? { simSlot: selectedSimSlot } : {}),
       })
       const callId = res.data.data._id
+      const dialCommand = res.data.dialCommand
+      const warning = res.data.warning
+
+      commandCreated = Boolean(dialCommand)
+      if (useAutoDial && !commandCreated) {
+        try {
+          showToast(warning || 'Auto-dial command could not be sent. Check phone connection or select another device.', 'error')
+        } catch (e) {}
+        return null
+      }
+
+      if (useAutoDial && commandCreated) {
+        try {
+          showToast(`Dialing ${phone} on paired device…`, 'success')
+        } catch (e) {}
+      }
+
+      if (!useAutoDial && !dialerOpened) {
+        return null
+      }
+
       setActiveCall({ id: callId, name, phone, startedAt: Date.now() })
       setCallStatus('in_progress')
       setDuration(0)
@@ -46,41 +136,22 @@ export function CallProvider({ children }) {
         chunksRef.current = []
         mr.ondataavailable = (e) => { if (e.data && e.data.size) chunksRef.current.push(e.data) }
         mr.start()
-        // Give recorder a short moment to start, then open native dialer on mobile only.
-        await new Promise(r => setTimeout(r, 500))
-        try {
-          const isMobile = /Mobi|Android|iPhone|iPad|iPod/.test(navigator.userAgent || '')
-          const tel = `tel:${phone.replace(/\s/g, '')}`
-          if (isMobile) {
-            const win = window.open(tel, '_blank')
-            if (!win) try { alert('Popup blocked. Use the Open Dialer button in the call bar to open the phone dialer.') } catch (e) {}
-          } else {
-            try {
-              navigator.clipboard?.writeText(phone.replace(/\s/g, ''))
-              alert('Phone number copied to clipboard. Use your phone to call and return to the app to tap End Call.')
-            } catch (e) {
-              alert('Please call: ' + phone)
-            }
-          }
-        } catch (e) {
-          try { alert('Unable to open dialer automatically. Use the Open Dialer button in the call bar.') } catch (e) {}
-        }
       } catch (err) {
         console.warn('Microphone access denied or not available for recording', err)
-        // Even if mic access denied, still open dialer on mobile or copy number on desktop
-        try {
-          const isMobile = /Mobi|Android|iPhone|iPad|iPod/.test(navigator.userAgent || '')
-          if (isMobile) {
-            const win = window.open(`tel:${phone.replace(/\s/g, '')}`, '_blank')
-            if (!win) try { alert('Popup blocked. Use the Open Dialer button in the call bar to open the phone dialer.') } catch (e) {}
-          } else {
-            try { navigator.clipboard?.writeText(phone.replace(/\s/g, '')); alert('Phone number copied to clipboard. Use your phone to call and return to the app to tap End Call.') } catch (e) { alert('Please call: ' + phone) }
-          }
-        } catch (e) { try { alert('Unable to open dialer automatically. Use the Open Dialer button in the call bar.') } catch (e) {} }
+        if (!dialerOpened && !commandCreated) {
+          try {
+            showToast('Unable to open dialer automatically. Use Open Dialer in the call bar.', 'error')
+          } catch (e) {}
+        }
       }
       return callId
     } catch (e) {
       console.error('Call initiate error', e)
+      if (!dialerOpened) {
+        try {
+          showToast('Unable to initiate the call. Please try again.', 'error')
+        } catch (err) {}
+      }
       return null
     }
   }
@@ -175,7 +246,10 @@ export function CallProvider({ children }) {
   }
 
   return (
-    <CallContext.Provider value={{ activeCall, callStatus, duration, startCall, endCall, dismissCall }}>
+    <CallContext.Provider value={{
+      activeCall, callStatus, duration, startCall, endCall, dismissCall,
+      devices, selectedDeviceId, selectedSimSlot, selectDevice, selectSimSlot,
+    }}>
       {children}
     </CallContext.Provider>
   )

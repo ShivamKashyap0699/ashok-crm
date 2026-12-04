@@ -90,6 +90,7 @@ const DEFAULT_ROLES = [
       'view_caller_id',
       'view_calling',
       'view_monitoring',
+      'view_recordings',
       'leads_create',
       'leads_edit',
       'calls_make',

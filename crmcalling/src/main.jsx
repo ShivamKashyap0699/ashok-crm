@@ -4,13 +4,16 @@ import './index.css'
 import App from './App.jsx'
 import { AuthProvider } from './context/AuthContext.jsx'
 import { CallProvider } from './context/CallContext.jsx'
+import { ToastProvider } from './components/Toast.jsx'
 
 createRoot(document.getElementById('root')).render(
   <StrictMode>
     <AuthProvider>
-      <CallProvider>
-        <App />
-      </CallProvider>
+      <ToastProvider>
+        <CallProvider>
+          <App />
+        </CallProvider>
+      </ToastProvider>
     </AuthProvider>
   </StrictMode>,
 )

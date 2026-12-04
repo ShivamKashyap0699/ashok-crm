@@ -29,6 +29,7 @@ import CheckIcon from '@mui/icons-material/Check'
 import ArrowUpwardIcon from '@mui/icons-material/ArrowUpward'
 import ArrowDownwardIcon from '@mui/icons-material/ArrowDownward'
 import AccessTimeFilledOutlinedIcon from '@mui/icons-material/AccessTimeFilledOutlined'
+import FileDownloadIcon from '@mui/icons-material/FileDownload'
 
 const TAB_STATUSES = {
   new: ['New', 'Hot Lead', 'Interested', 'Cold Lead'],
@@ -38,6 +39,35 @@ const TAB_STATUSES = {
   closedWon: ['Closed Won'],
   closedLost: ['Closed Lost'],
   unallocated: null,  // filtered by source === null
+}
+
+const DEFAULT_TAB_LABELS = {
+  new: 'Fresh Lead',
+  attempted: 'Attempted',
+  inactive: 'Missed / NP',
+  unallocated: 'Unallocated',
+  visited: 'Visited',
+  closedWon: 'Admission Done',
+  closedLost: 'Dead Leads',
+}
+
+const DEFAULT_TAB_STATUSES = {
+  new: ['New', 'new'],
+  attempted: [
+    'Attempted',
+    'Hot Lead',
+    'Interested',
+    'Cold Lead',
+    'HOT / INST',
+    'INTRESTED',
+    'WARM LEAD',
+    'COLD / WILL DISCUSS',
+  ],
+  inactive: ['MISSED / NP', 'Missed / NP'],
+  unallocated: [],
+  visited: ['VISITED', 'Visited'],
+  closedWon: ['ADMISSION DONE', 'Admission Done', 'Closed Won', 'Converted'],
+  closedLost: ['Not Interested', 'NOT INTRESTED', 'VISITED/LOST', 'Closed Lost'],
 }
 
 const ALL_STATUSES = [
@@ -88,26 +118,31 @@ const ALL_SOURCES = [
 const ROWS_PER_PAGE_OPTIONS = [10, 25, 50]
 
 const DEFAULT_COLUMN_WIDTHS = {
-  col0: 60,
-  col1: 140,
-  col2: 100,
-  col3: 120,
-  col4: 110,
-  col5: 110,
-  col5b: 90,
-  col5c: 90,
-  col6: 90,
-  col7: 90,
-  col8: 180,
+  col0: 56,     // checkbox + status +
+  colSno: 52,   // S. No.
+  col1: 160,    // Name
+  col2: 120,    // Status
+  col3: 130,    // Created On
+  col4: 120,    // Last Follow-up
+  col5: 120,    // Next Follow-up
+  col5b: 100,   // Course
+  col5c: 100,   // Place
+  col5d: 140,   // Source
+  col6: 130,    // Created By
+  col7: 130,    // Assign To
+  col8: 200,    // Actions
 }
 
 const getInitialColumnWidths = () => {
   try {
-    const saved = localStorage.getItem('leadsColumnWidths_v3')
-    return saved ? JSON.parse(saved) : DEFAULT_COLUMN_WIDTHS
+    const saved = localStorage.getItem('leadsColumnWidths_v4')
+    if (saved) {
+      return { ...DEFAULT_COLUMN_WIDTHS, ...JSON.parse(saved) }
+    }
   } catch (err) {
-    return DEFAULT_COLUMN_WIDTHS
+    /* ignore */
   }
+  return { ...DEFAULT_COLUMN_WIDTHS }
 }
 
 const getInitialHiddenColumns = () => {
@@ -131,8 +166,12 @@ function formatLeadDate(iso) {
   })
 }
 
-function countForTab(statusCounts, tab) {
-  const keys = TAB_STATUSES[tab] || []
+function countForTab(statusCounts, tab, tabStatusesMap = DEFAULT_TAB_STATUSES) {
+  if (tab === 'unallocated') return statusCounts?.['__unallocated__'] || 0
+  const keys = tabStatusesMap[tab] || []
+  if (tab === 'visited' && keys.length === 0) {
+    return statusCounts?.['__visited__'] || 0
+  }
   return keys.reduce((sum, k) => sum + (statusCounts?.[k] || 0), 0)
 }
 
@@ -193,6 +232,7 @@ export default function Leads() {
   const [showLeadsTable, setShowLeadsTable] = useState(false)
   const [showAddAllocationModal, setShowAddAllocationModal] = useState(false)
   const [newAllocationName, setNewAllocationName] = useState('')
+  const [newAllocationAssignTo, setNewAllocationAssignTo] = useState('')
   const [savingAllocation, setSavingAllocation] = useState(false)
   const [allAllocations, setAllAllocations] = useState([])
   const [selectedAllocationsFilter, setSelectedAllocationsFilter] = useState([])
@@ -203,6 +243,9 @@ export default function Leads() {
   const [loadingLeadDetails, setLoadingLeadDetails] = useState(false)
   const [expandedLeadId, setExpandedLeadId] = useState(null)
   const [expandedLeadData, setExpandedLeadData] = useState(null)
+  const [selectedLeadIds, setSelectedLeadIds] = useState([])
+  const [bulkStatusUpdating, setBulkStatusUpdating] = useState(false)
+  const [bulkStatusValue, setBulkStatusValue] = useState('')
   const [loadingExpandedLead, setLoadingExpandedLead] = useState(false)
   const containerRef = useRef(null)
   
@@ -213,19 +256,103 @@ export default function Leads() {
   // Dynamic status options from field settings
   const [statusOptions, setStatusOptions] = useState(ALL_STATUSES)
   const [statusColorMap, setStatusColorMap] = useState({})
+  const [tabLabels, setTabLabels] = useState(DEFAULT_TAB_LABELS)
+  const [tabStatusesMap, setTabStatusesMap] = useState(DEFAULT_TAB_STATUSES)
+  const [defaultFieldSettings, setDefaultFieldSettings] = useState([])
+  const [priorityOptions, setPriorityOptions] = useState(['Low', 'Medium', 'High'])
+  const [socialPlatformOptions, setSocialPlatformOptions] = useState(['Facebook', 'Instagram', 'Other'])
+
+  // Source assignment popup state
+  const [openSourceMenu, setOpenSourceMenu] = useState(null) // leadId or null
+  const [sourceMenuPos, setSourceMenuPos] = useState({ top: 0, left: 0 })
+  const [updatingSource, setUpdatingSource] = useState(null)
 
   // Status update popup state
   const [openStatusMenu, setOpenStatusMenu] = useState(null) // leadId or null
   const [statusMenuPos, setStatusMenuPos] = useState({ top: 0, left: 0 }) // fixed position
   const [updatingStatus, setUpdatingStatus] = useState(null) // leadId or null
 
-  // Remark modal state
+  // Remark / Edit Lead modal (same fields as CallerID Add Lead)
   const [showRemarkModal, setShowRemarkModal] = useState(false)
   const [remarkLead, setRemarkLead] = useState(null)
-  const [remarkText, setRemarkText] = useState('')
-  const [remarkFollowUpDate, setRemarkFollowUpDate] = useState('')
-  const [remarkFollowUpTime, setRemarkFollowUpTime] = useState('')
+  const [remarkFormLocked, setRemarkFormLocked] = useState(false) // opened from Call — can't dismiss empty
+  const [remarkOnlyMode, setRemarkOnlyMode] = useState(false) // Add Remark → small box only
+  const PENDING_CALL_LEAD_KEY = 'crm_pending_call_lead_form'
+
+  const clearPendingCallLeadForm = () => {
+    try { localStorage.removeItem(PENDING_CALL_LEAD_KEY) } catch (_) {}
+  }
+
+  const persistPendingCallLeadForm = (payload) => {
+    try {
+      localStorage.setItem(PENDING_CALL_LEAD_KEY, JSON.stringify({
+        page: 'Leads',
+        locked: true,
+        ...payload,
+        savedAt: Date.now(),
+      }))
+    } catch (_) {}
+  }
+
+  const [remarkForm, setRemarkForm] = useState({
+    name: '',
+    phone: '',
+    email: '',
+    notes: '',
+    course: '',
+    place: '',
+    followUpDate: '',
+    followUpTime: '',
+    status: 'New',
+    priority: 'Medium',
+    source: '',
+    socialPlatform: '',
+    owner: '',
+  })
+  const [remarkCustomFields, setRemarkCustomFields] = useState({})
   const [savingRemark, setSavingRemark] = useState(false)
+
+  const courseOptions = useMemo(() => {
+    const courseSetting = defaultFieldSettings.find(f => f.fieldName === 'course')
+    return courseSetting?.options?.length
+      ? courseSetting.options
+      : ['Arts', 'Commerce', 'NM', 'Medical']
+  }, [defaultFieldSettings])
+
+  const isFieldVisible = (fieldName) => {
+    const setting = defaultFieldSettings.find(f => f.fieldName === fieldName)
+    return setting ? setting.isVisible !== false : true
+  }
+
+  // Update Lead form: only Remarks is mandatory
+  // Update Lead: Form Fields → requiredOnUpdate (fallback isRequired)
+  const isFieldRequired = (fieldName) => {
+    const setting = defaultFieldSettings.find(f => f.fieldName === fieldName)
+    if (!setting) return false
+    
+    let required = false
+    if (typeof setting.requiredOnUpdate === 'boolean') required = setting.requiredOnUpdate
+    else required = !!setting.isRequired
+    
+    if (required && setting.optionalStatuses?.length > 0) {
+      const currentStatus = String(remarkForm?.status || '').toLowerCase()
+      const isOptional = setting.optionalStatuses.some(s => String(s).toLowerCase() === currentStatus)
+      if (isOptional) return false
+    }
+    
+    return required
+  }
+
+  const splitFollowUp = (followUpDateTime) => {
+    if (!followUpDateTime) return { followUpDate: '', followUpTime: '' }
+    const d = new Date(followUpDateTime)
+    if (Number.isNaN(d.getTime())) return { followUpDate: '', followUpTime: '' }
+    const y = d.getFullYear()
+    const m = String(d.getMonth() + 1).padStart(2, '0')
+    const day = String(d.getDate()).padStart(2, '0')
+    // Time picker removed — always default to 9:00 AM IST on save
+    return { followUpDate: `${y}-${m}-${day}`, followUpTime: '09:00' }
+  }
   
   // Audio player state for recordings
   const [playingRecording, setPlayingRecording] = useState(null)
@@ -236,6 +363,14 @@ export default function Leads() {
   const [showSpeedMenu, setShowSpeedMenu] = useState(null)
   const [muted, setMuted] = useState(false)
   const audioRef = useRef(null)
+
+  // Export modal state
+  const [showExportModal, setShowExportModal] = useState(false)
+  const [exportDateFrom, setExportDateFrom] = useState('')
+  const [exportDateTo, setExportDateTo] = useState('')
+  const [exportAllLeads, setExportAllLeads] = useState(false)
+  const [exportingLeads, setExportingLeads] = useState(false)
+  const [exportSelectedAllocations, setExportSelectedAllocations] = useState([])
 
   const { startCall } = useCall()
 
@@ -275,10 +410,11 @@ export default function Leads() {
     }))
   }
 
-  // Column resizing handlers
-  const handleResizeStart = (e, colIndex) => {
+  // Column resizing handlers — colKey e.g. 'col1', 'col5d', 'colSno'
+  const handleResizeStart = (e, colKey) => {
     e.preventDefault()
-    setResizingCol(colIndex)
+    e.stopPropagation()
+    setResizingCol(colKey)
     setResizeStartX(e.clientX)
   }
 
@@ -288,11 +424,11 @@ export default function Leads() {
     const handleMouseMove = (e) => {
       const diff = e.clientX - resizeStartX
       setColumnWidths((prev) => {
-        const newWidths = { ...prev }
-        const colKey = `col${resizingCol}`
-        const currentWidth = newWidths[colKey]
-        newWidths[colKey] = Math.max(40, currentWidth + diff)
-        return newWidths
+        const currentWidth = prev[resizingCol] ?? DEFAULT_COLUMN_WIDTHS[resizingCol] ?? 100
+        return {
+          ...prev,
+          [resizingCol]: Math.max(48, currentWidth + diff),
+        }
       })
       setResizeStartX(e.clientX)
     }
@@ -303,16 +439,20 @@ export default function Leads() {
 
     document.addEventListener('mousemove', handleMouseMove)
     document.addEventListener('mouseup', handleMouseUp)
+    document.body.style.cursor = 'col-resize'
+    document.body.style.userSelect = 'none'
 
     return () => {
       document.removeEventListener('mousemove', handleMouseMove)
       document.removeEventListener('mouseup', handleMouseUp)
+      document.body.style.cursor = ''
+      document.body.style.userSelect = ''
     }
   }, [resizingCol, resizeStartX])
 
   // Save column widths to localStorage
   useEffect(() => {
-    localStorage.setItem('leadsColumnWidths_v3', JSON.stringify(columnWidths))
+    localStorage.setItem('leadsColumnWidths_v4', JSON.stringify(columnWidths))
   }, [columnWidths])
 
   // Save column visibility to localStorage
@@ -562,12 +702,53 @@ export default function Leads() {
   useEffect(() => {
     fetchCustomFields()
     fetchStatusOptions()
+    const onFieldSettingsUpdated = () => fetchStatusOptions()
+    window.addEventListener('fieldSettingsUpdated', onFieldSettingsUpdated)
+
+    // Restore locked Update Lead form after refresh
+    try {
+      const raw = localStorage.getItem(PENDING_CALL_LEAD_KEY)
+      const pending = raw ? JSON.parse(raw) : null
+      if (pending?.locked && pending.page === 'Leads' && pending.lead) {
+        setRemarkLead(pending.lead)
+        if (pending.form) setRemarkForm(pending.form)
+        if (pending.customFields) setRemarkCustomFields(pending.customFields)
+        setRemarkFormLocked(true)
+        setShowRemarkModal(true)
+      }
+    } catch (err) {
+      console.error('Failed to restore pending call lead form:', err)
+    }
+
+    return () => window.removeEventListener('fieldSettingsUpdated', onFieldSettingsUpdated)
   }, [])
+
+  // Keep pending form in sync while locked
+  useEffect(() => {
+    if (!remarkFormLocked || !showRemarkModal || !remarkLead) return
+    persistPendingCallLeadForm({
+      lead: remarkLead,
+      form: remarkForm,
+      customFields: remarkCustomFields,
+    })
+  }, [remarkFormLocked, showRemarkModal, remarkLead, remarkForm, remarkCustomFields])
+
+  // Warn / block refresh while locked form is open
+  useEffect(() => {
+    if (!remarkFormLocked) return
+    const onBeforeUnload = (e) => {
+      e.preventDefault()
+      e.returnValue = ''
+    }
+    window.addEventListener('beforeunload', onBeforeUnload)
+    return () => window.removeEventListener('beforeunload', onBeforeUnload)
+  }, [remarkFormLocked])
 
   const fetchStatusOptions = async () => {
     try {
       const response = await fieldSettingsAPI.getAll({ module: 'lead' })
       const settings = response.data?.data || []
+      setDefaultFieldSettings(settings)
       const statusSetting = settings.find(f => f.fieldName === 'status')
       if (statusSetting?.options?.length > 0) {
         setStatusOptions(statusSetting.options)
@@ -578,6 +759,33 @@ export default function Leads() {
           ? Object.fromEntries(statusSetting.optionColors)
           : { ...statusSetting.optionColors }
         setStatusColorMap(colors)
+      }
+      if (statusSetting?.tabLabels) {
+        const labels = statusSetting.tabLabels instanceof Map
+          ? Object.fromEntries(statusSetting.tabLabels)
+          : { ...statusSetting.tabLabels }
+        setTabLabels({ ...DEFAULT_TAB_LABELS, ...labels })
+      } else {
+        setTabLabels(DEFAULT_TAB_LABELS)
+      }
+      if (statusSetting?.tabStatuses && typeof statusSetting.tabStatuses === 'object') {
+        const merged = { ...DEFAULT_TAB_STATUSES }
+        Object.keys(merged).forEach((key) => {
+          if (Array.isArray(statusSetting.tabStatuses[key])) {
+            merged[key] = statusSetting.tabStatuses[key]
+          }
+        })
+        setTabStatusesMap(merged)
+      } else {
+        setTabStatusesMap(DEFAULT_TAB_STATUSES)
+      }
+      const prioritySetting = settings.find(f => f.fieldName === 'priority')
+      if (prioritySetting?.options?.length > 0) {
+        setPriorityOptions(prioritySetting.options)
+      }
+      const socialSetting = settings.find(f => f.fieldName === 'socialPlatform')
+      if (socialSetting?.options?.length > 0) {
+        setSocialPlatformOptions(socialSetting.options)
       }
     } catch (err) {
       console.error('Error fetching status options:', err)
@@ -621,9 +829,9 @@ export default function Leads() {
     const params = {
       page,
       limit,
-      // Apply tab filter always unless a specific status filter is selected
-      tab: !statusFilter ? activeTab : undefined,
-      status: statusFilter || undefined,
+      // __all__ sentinel = Total Leads clicked, show everything with no tab/status filter
+      tab: (statusFilter === '__all__' || statusFilter) ? undefined : activeTab,
+      status: (statusFilter && statusFilter !== '__all__') ? statusFilter : undefined,
       search: debouncedSearch || undefined,
       sortBy,
       sortOrder,
@@ -688,6 +896,11 @@ export default function Leads() {
   }, [fetchLeads])
 
   useEffect(() => {
+    setSelectedLeadIds([])
+    setBulkStatusValue('')
+  }, [page, limit, activeTab])
+
+  useEffect(() => {
     const onLeadCreated = () => {
       setPage(1)
       setActiveTab('new')
@@ -720,7 +933,9 @@ export default function Leads() {
 
   const handleTabChange = (tab) => {
     setActiveTab(tab)
-    setStatusFilter('')
+    setStatusFilter('')   // also clears __all__ sentinel
+    setSelectedLeadIds([])
+    setBulkStatusValue('')
     resetPage()
   }
 
@@ -812,8 +1027,35 @@ export default function Leads() {
     sortBy !== 'createdAt' ||
     sortOrder !== 'desc'
 
+  // Clean phone number - remove country code and get 10 digits
+  const getCleanPhoneNumber = (phone) => {
+    if (!phone) return ''
+    
+    // Convert to string and remove all non-digit characters
+    let cleanPhone = String(phone).replace(/\D/g, '')
+    
+    // If number starts with 91 and is longer than 10 digits, remove country code
+    if (cleanPhone.startsWith('91') && cleanPhone.length > 10) {
+      cleanPhone = cleanPhone.substring(2)
+    }
+    
+    // Return last 10 digits if longer than 10
+    if (cleanPhone.length > 10) {
+      cleanPhone = cleanPhone.slice(-10)
+    }
+    
+    return cleanPhone
+  }
+
   const handleCall = (lead) => {
-    startCall({ leadId: lead._id, phone: lead.phone, name: lead.name })
+    const cleanPhone = getCleanPhoneNumber(lead.phone)
+    if (!cleanPhone) {
+      alert('Invalid phone number')
+      return
+    }
+    startCall({ leadId: lead._id, phone: cleanPhone, name: lead.name })
+    // Open Leads update/remark popup while calling (same pattern as CallerID Add Lead)
+    openRemarkModal(lead, null, { fromCall: true })
   }
 
   // Check if follow-up is missed
@@ -822,6 +1064,34 @@ export default function Leads() {
     const now = new Date()
     const followUpDate = new Date(lead.followUpDateTime)
     return followUpDate < now
+  }
+
+  // Close source menu on outside click
+  useEffect(() => {
+    if (!openSourceMenu) return
+    const close = (e) => {
+      if (!e.target.closest('[data-source-menu]') && !e.target.closest('[data-source-trigger]')) {
+        setOpenSourceMenu(null)
+      }
+    }
+    document.addEventListener('mousedown', close)
+    return () => document.removeEventListener('mousedown', close)
+  }, [openSourceMenu])
+
+  const handleAssignSource = async (lead, allocationId) => {
+    setUpdatingSource(lead._id)
+    setOpenSourceMenu(null)
+    try {
+      await leadsAPI.update(lead._id, { source: allocationId })
+      const alloc = allAllocations.find(a => a._id === allocationId)
+      setLeads(prev => prev.map(l =>
+        l._id === lead._id ? { ...l, source: alloc ? { _id: alloc._id, name: alloc.name } : l.source } : l
+      ))
+    } catch (err) {
+      alert(err.response?.data?.message || 'Failed to assign source')
+    } finally {
+      setUpdatingSource(null)
+    }
   }
 
   // Close status menu on outside click
@@ -850,61 +1120,216 @@ export default function Leads() {
     }
   }
 
-  const openRemarkModal = (lead) => {
+  const toggleLeadSelection = (leadId) => {
+    setSelectedLeadIds((prev) =>
+      prev.includes(leadId) ? prev.filter((id) => id !== leadId) : [...prev, leadId]
+    )
+  }
+
+  const pageLeadIds = leads.map((l) => l._id)
+  const allPageSelected = pageLeadIds.length > 0 && pageLeadIds.every((id) => selectedLeadIds.includes(id))
+
+  const toggleSelectAllPage = () => {
+    if (allPageSelected) {
+      setSelectedLeadIds((prev) => prev.filter((id) => !pageLeadIds.includes(id)))
+    } else {
+      setSelectedLeadIds((prev) => Array.from(new Set([...prev, ...pageLeadIds])))
+    }
+  }
+
+  const clearLeadSelection = () => {
+    setSelectedLeadIds([])
+    setBulkStatusValue('')
+  }
+
+  const handleBulkStatusChange = async (newStatus) => {
+    if (!newStatus || selectedLeadIds.length === 0) return
+    setBulkStatusUpdating(true)
+    setBulkStatusValue(newStatus)
+    try {
+      const results = await Promise.allSettled(
+        selectedLeadIds.map((id) => leadsAPI.update(id, { status: newStatus }))
+      )
+      const okIds = selectedLeadIds.filter((_, i) => results[i].status === 'fulfilled')
+      if (okIds.length) {
+        setLeads((prev) =>
+          prev.map((l) => (okIds.includes(l._id) ? { ...l, status: newStatus } : l))
+        )
+      }
+      const failed = results.filter((r) => r.status === 'rejected').length
+      if (failed) {
+        alert(`Updated ${okIds.length} lead(s). ${failed} failed.`)
+      }
+      clearLeadSelection()
+      setRefreshTick((t) => t + 1)
+    } catch (err) {
+      alert(err.response?.data?.message || 'Failed to update status')
+    } finally {
+      setBulkStatusUpdating(false)
+      setBulkStatusValue('')
+    }
+  }
+
+  const openRemarkModal = (lead, notesPrefill = null, { fromCall = false, remarkOnly = false } = {}) => {
+    const { followUpDate, followUpTime } = splitFollowUp(lead.followUpDateTime)
+    const sourceId = lead.source?._id || lead.source || ''
+    const ownerId = lead.owner?._id || lead.owner || ''
+    const existingCustom = lead.customFields
+      ? (lead.customFields instanceof Map
+          ? Object.fromEntries(lead.customFields)
+          : { ...lead.customFields })
+      : {}
+
+    const nextForm = {
+      name: lead.name || '',
+      phone: lead.phone || '',
+      email: lead.email || '',
+      notes: notesPrefill != null ? notesPrefill : (lead.notes || ''),
+      course: lead.course || '',
+      place: lead.place || '',
+      followUpDate,
+      followUpTime,
+      status: lead.status || 'New',
+      priority: lead.priority || 'Medium',
+      source: sourceId,
+      socialPlatform: lead.socialPlatform || '',
+      owner: ownerId,
+    }
+
     setRemarkLead(lead)
-    setRemarkText('')
-    setRemarkFollowUpDate('')
-    setRemarkFollowUpTime('')
+    setRemarkFormLocked(fromCall)
+    setRemarkOnlyMode(remarkOnly)
+    setRemarkForm(nextForm)
+    setRemarkCustomFields(existingCustom)
     setShowRemarkModal(true)
+    if (fromCall) {
+      persistPendingCallLeadForm({
+        lead,
+        form: nextForm,
+        customFields: existingCustom,
+      })
+    }
+  }
+
+  const closeRemarkModal = ({ force = false } = {}) => {
+    if (remarkFormLocked && !force) {
+      return
+    }
+    setShowRemarkModal(false)
+    setRemarkLead(null)
+    setRemarkCustomFields({})
+    setRemarkFormLocked(false)
+    setRemarkOnlyMode(false)
+    clearPendingCallLeadForm()
   }
 
   const handleSaveRemark = async (e) => {
     e.preventDefault()
     if (!remarkLead) return
-    const hasRemark = remarkText.trim().length > 0
-    const hasFollowUp = remarkFollowUpDate && remarkFollowUpTime
-    if (!hasRemark && !hasFollowUp) return
-    setSavingRemark(true)
-    try {
-      // Build follow-up datetime if both date and time are provided
-      const followUpDateTime =
-        remarkFollowUpDate && remarkFollowUpTime
-          ? new Date(`${remarkFollowUpDate}T${remarkFollowUpTime}`)
-          : undefined
 
-      // Create timeline entry only if there's a remark
-      if (hasRemark) {
+    const nextNotes = (remarkForm.notes || '').trim()
+    if (!nextNotes) {
+      alert('Please enter a remark.')
+      return
+    }
+
+    // Quick remark-only save (Add Remark from call recordings)
+    if (remarkOnlyMode) {
+      setSavingRemark(true)
+      try {
+        const previousNotes = (remarkLead.notes || '').trim()
+        const combinedNotes = previousNotes ? `${previousNotes}\n\n${nextNotes}` : nextNotes
+
         await timelineAPI.create({
           type: 'note',
           text: `Remark added for "${remarkLead.name}"`,
-          subText: remarkText.trim(),
+          subText: nextNotes,
+          lead: remarkLead._id,
+        })
+
+        await leadsAPI.update(remarkLead._id, {
+          notes: combinedNotes,
+          _historyNote: nextNotes,
+        })
+
+        closeRemarkModal({ force: true })
+        if (expandedLeadId === remarkLead._id) {
+          setExpandedLeadId(null)
+          setExpandedLeadData(null)
+        }
+        setRefreshTick((t) => t + 1)
+      } catch (err) {
+        alert(err.response?.data?.message || 'Failed to save remark')
+      } finally {
+        setSavingRemark(false)
+      }
+      return
+    }
+
+    if (isFieldRequired('remarks') && !nextNotes) {
+      alert('Remarks are required.')
+      return
+    }
+
+    const selectedAllocation = allAllocations.find(a => a._id === remarkForm.source)
+    if (selectedAllocation?.name === 'Social Media' && !remarkForm.socialPlatform) {
+      alert('Please select a social media platform (Facebook, Instagram, or Other).')
+      return
+    }
+
+    setSavingRemark(true)
+    try {
+      const previousNotes = (remarkLead.notes || '').trim()
+      const notesChanged = nextNotes && nextNotes !== previousNotes
+
+      if (notesChanged) {
+        await timelineAPI.create({
+          type: 'note',
+          text: `Remark added for "${remarkForm.name || remarkLead.name}"`,
+          subText: nextNotes,
           lead: remarkLead._id,
         })
       }
 
-      // Update notes and optionally followUpDateTime on the lead
-      const updatePayload = {}
-      if (hasRemark) updatePayload.notes = remarkText.trim()
-      if (followUpDateTime) {
-        updatePayload.followUpDateTime = followUpDateTime
-        // Pass remark as the history note so it's stored alongside the archived date
-        if (hasRemark) updatePayload._historyNote = remarkText.trim()
+      const updatePayload = {
+        name: remarkForm.name,
+        phone: remarkForm.phone,
+        email: remarkForm.email || undefined,
+        notes: remarkForm.notes,
+        course: remarkForm.course || undefined,
+        place: remarkForm.place || undefined,
+        status: remarkForm.status,
+        priority: remarkForm.priority,
+        source: remarkForm.source || null,
+        socialPlatform: selectedAllocation?.name === 'Social Media'
+          ? remarkForm.socialPlatform
+          : undefined,
       }
+
+      if (remarkForm.followUpDate) {
+        // Default follow-up time: 9:00 AM IST (no time picker in UI)
+        updatePayload.followUpDateTime = new Date(`${remarkForm.followUpDate}T09:00`)
+        if (notesChanged) updatePayload._historyNote = nextNotes
+      }
+
+      if (canAssignLeads && remarkForm.owner) {
+        updatePayload.owner = remarkForm.owner
+      }
+
+      if (Object.keys(remarkCustomFields).length > 0) {
+        updatePayload.customFields = remarkCustomFields
+      }
+
       await leadsAPI.update(remarkLead._id, updatePayload)
 
-      setShowRemarkModal(false)
-      setRemarkLead(null)
-      setRemarkText('')
-      setRemarkFollowUpDate('')
-      setRemarkFollowUpTime('')
-      // Refresh if this lead is currently expanded
+      closeRemarkModal({ force: true })
       if (expandedLeadId === remarkLead._id) {
         setExpandedLeadId(null)
         setExpandedLeadData(null)
       }
       setRefreshTick((t) => t + 1)
     } catch (err) {
-      alert(err.response?.data?.message || 'Failed to save remark')
+      alert(err.response?.data?.message || 'Failed to save lead')
     } finally {
       setSavingRemark(false)
     }
@@ -938,12 +1363,17 @@ export default function Leads() {
       try {
         const backendRecordings = await leadsAPI.getRecordings(lead._id)
         console.log('Backend recordings response:', backendRecordings.data)
+
+        const storedRecordings = backendRecordings.data?.data || []
+        const hasInvalidRecordingUrl = storedRecordings.some(
+          rec => !/^https?:\/\//i.test(rec.recordingUrl || '')
+        )
         
-        if (backendRecordings.data?.success && backendRecordings.data.data?.length > 0) {
-          console.log('Found stored recordings:', backendRecordings.data.data.length)
-          console.log('First recording from backend:', backendRecordings.data.data[0])
+        if (backendRecordings.data?.success && storedRecordings.length > 0 && !hasInvalidRecordingUrl) {
+          console.log('Found stored recordings:', storedRecordings.length)
+          console.log('First recording from backend:', storedRecordings[0])
           
-          recordings = backendRecordings.data.data.map(rec => {
+          recordings = storedRecordings.map(rec => {
               console.log('Mapping recording:', rec)
               console.log('Recording URL:', rec.recordingUrl)
               return {
@@ -963,13 +1393,15 @@ export default function Leads() {
           console.log('Mapped recordings:', recordings)
         } else {
           // No recordings in backend, fetch from external API and sync
-          console.log('No stored recordings, fetching from external API...')
+          console.log('No usable stored recordings, fetching from external API...')
           await syncRecordingsFromExternalAPI(lead)
           
           // After syncing, fetch again from backend
           const syncedRecordings = await leadsAPI.getRecordings(lead._id)
           if (syncedRecordings.data?.success && syncedRecordings.data.data?.length > 0) {
-            recordings = syncedRecordings.data.data.map(rec => ({
+            recordings = syncedRecordings.data.data
+              .filter(rec => /^https?:\/\//i.test(rec.recordingUrl || ''))
+              .map(rec => ({
               _id: rec.recordingId,
               callerName: rec.callerName,
               callerPhone: rec.callerPhone,
@@ -980,7 +1412,7 @@ export default function Leads() {
               createdAt: rec.callDate,
               startedAt: rec.callDate,
               agent: { name: rec.agentName },
-            }))
+              }))
           }
         }
       } catch (err) {
@@ -1004,7 +1436,12 @@ export default function Leads() {
 
   const syncRecordingsFromExternalAPI = async (lead) => {
     try {
-      const CLIENT_API_KEY = '2ac08a250e0f67ac989b14feee84c60938086b93'
+      const clientApiKey = import.meta.env.VITE_CLIENT_API_KEY
+      if (!clientApiKey) {
+        console.error('VITE_CLIENT_API_KEY is not configured')
+        return
+      }
+
       console.log('=== SYNCING RECORDINGS FROM EXTERNAL API ===')
       console.log('Lead phone:', lead.phone)
       console.log('Lead name:', lead.name)
@@ -1013,7 +1450,7 @@ export default function Leads() {
       let externalResponse
       try {
         externalResponse = await callsAPI.getExternalRecords(
-          CLIENT_API_KEY, 
+          clientApiKey, 
           '01-01-2000', 
           '31-12-2099', 
           lead.phone
@@ -1021,9 +1458,20 @@ export default function Leads() {
       } catch (apiErr) {
         console.error('API call with phone failed, trying without phone filter:', apiErr)
         externalResponse = await callsAPI.getExternalRecords(
-          CLIENT_API_KEY, 
+          clientApiKey, 
           '01-01-2000', 
           '31-12-2099', 
+          ''
+        )
+      }
+
+      // Some external API versions return success with no rows when mobileNumber
+      // formatting differs. Retry without the server-side phone filter, then match locally.
+      if (!externalResponse?.data?.data?.length) {
+        externalResponse = await callsAPI.getExternalRecords(
+          clientApiKey,
+          '01-01-2000',
+          '31-12-2099',
           ''
         )
       }
@@ -1077,8 +1525,27 @@ export default function Leads() {
             }
           }
           
-          // Format for backend
-          const recordingsToSync = matchedRecords.map(externalRecord => ({
+          // callRecording from getAllCallRecords is an availability flag. Resolve
+          // the actual audio URL through get-call-recording before storing it.
+          const recordingsToSync = (await Promise.all(matchedRecords.map(async externalRecord => {
+            let recordingUrl = typeof externalRecord.callRecording === 'string' &&
+              /^https?:\/\//i.test(externalRecord.callRecording)
+              ? externalRecord.callRecording
+              : ''
+
+            if (!recordingUrl && externalRecord.mainUniqueId) {
+              try {
+                const recordingResponse = await callsAPI.getExternalRecording(
+                  clientApiKey,
+                  externalRecord.mainUniqueId
+                )
+                recordingUrl = recordingResponse.data?.recordingUrl || ''
+              } catch (recordingErr) {
+                console.error('Error resolving recording URL:', externalRecord.mainUniqueId, recordingErr)
+              }
+            }
+
+            return {
               mainUniqueId: externalRecord.mainUniqueId,
               callDate: parseCallDate(externalRecord.callDate),
               customerName: externalRecord.customerName || externalRecord.userName,
@@ -1086,9 +1553,10 @@ export default function Leads() {
               direction: externalRecord.direction,
               callStatus: externalRecord.callStatus,
               callDuration: externalRecord.callDuration || 0,
-              callRecording: externalRecord.callRecording,
+              callRecording: recordingUrl,
               userName: externalRecord.userName,
-            }))
+            }
+          }))).filter(recording => recording.callRecording)
           
           console.log('Recordings to sync:', recordingsToSync.length)
           if (recordingsToSync.length > 0) {
@@ -1167,22 +1635,43 @@ export default function Leads() {
   const totalPages = Math.max(1, Math.ceil(total / limit))
 
   const getGridTemplateColumns = () => {
+    const w = (key, fallback) => `${columnWidths[key] ?? DEFAULT_COLUMN_WIDTHS[key] ?? fallback}px`
     const columns = [
-      '52px',                                           // col0  checkbox
-      ...(!hiddenColumns.col1  ? ['160px'] : []),       // Name
-      ...(!hiddenColumns.col2  ? ['120px'] : []),       // Status
-      ...(!hiddenColumns.col3  ? ['130px'] : []),       // Created On
-      ...(!hiddenColumns.col4  ? ['120px'] : []),       // Last Follow-up
-      ...(!hiddenColumns.col5  ? ['120px'] : []),       // Next Follow-up
-      ...(!hiddenColumns.col5b ? ['100px'] : []),       // Course
-      ...(!hiddenColumns.col5c ? ['100px'] : []),       // Place
-      ...(!hiddenColumns.col5d ? ['110px'] : []),       // Source
-      ...(!hiddenColumns.col6  ? ['110px'] : []),       // Created By
-      ...(!hiddenColumns.col7  ? ['110px'] : []),       // Assign To
-      ...(!hiddenColumns.col8  ? ['auto']  : []),       // Actions
+      w('col0', 56),
+      w('colSno', 52),
+      ...(!hiddenColumns.col1  ? [w('col1', 160)] : []),
+      ...(!hiddenColumns.col2  ? [w('col2', 120)] : []),
+      ...(!hiddenColumns.col3  ? [w('col3', 130)] : []),
+      ...(!hiddenColumns.col4  ? [w('col4', 120)] : []),
+      ...(!hiddenColumns.col5  ? [w('col5', 120)] : []),
+      ...(!hiddenColumns.col5b ? [w('col5b', 100)] : []),
+      ...(!hiddenColumns.col5c ? [w('col5c', 100)] : []),
+      ...(!hiddenColumns.col5d ? [w('col5d', 140)] : []),
+      ...(!hiddenColumns.col6  ? [w('col6', 130)] : []),
+      ...(!hiddenColumns.col7  ? [w('col7', 130)] : []),
+      ...(!hiddenColumns.col8  ? [w('col8', 200)] : []),
     ]
     return columns.join(' ')
   }
+
+  const tableMinWidth = useMemo(() => {
+    const keys = [
+      'col0', 'colSno',
+      ...(!hiddenColumns.col1  ? ['col1'] : []),
+      ...(!hiddenColumns.col2  ? ['col2'] : []),
+      ...(!hiddenColumns.col3  ? ['col3'] : []),
+      ...(!hiddenColumns.col4  ? ['col4'] : []),
+      ...(!hiddenColumns.col5  ? ['col5'] : []),
+      ...(!hiddenColumns.col5b ? ['col5b'] : []),
+      ...(!hiddenColumns.col5c ? ['col5c'] : []),
+      ...(!hiddenColumns.col5d ? ['col5d'] : []),
+      ...(!hiddenColumns.col6  ? ['col6'] : []),
+      ...(!hiddenColumns.col7  ? ['col7'] : []),
+      ...(!hiddenColumns.col8  ? ['col8'] : []),
+    ]
+    // padding + gaps buffer
+    return keys.reduce((sum, key) => sum + (columnWidths[key] ?? DEFAULT_COLUMN_WIDTHS[key] ?? 100), 0) + 48
+  }, [columnWidths, hiddenColumns])
 
   // Fetch analytics data
   const fetchAnalyticsData = async () => {
@@ -1292,15 +1781,39 @@ export default function Leads() {
       return
     }
 
+    // Block if duplicate — use the existing one instead
+    const existing = allAllocations.find(
+      a => a.name.toLowerCase() === newAllocationName.trim().toLowerCase()
+    )
+    if (existing) {
+      // Don't create — just close and filter to existing allocation
+      setShowAddAllocationModal(false)
+      setSelectedAllocationsFilter([existing._id])
+      setShowLeadsTable(true)
+      setNewAllocationName('')
+      setNewAllocationAssignTo('')
+      return
+    }
+
     setSavingAllocation(true)
     try {
-      const response = await allocationsAPI.create({ name: newAllocationName.trim() })
+      const allocationPayload = { name: newAllocationName.trim() }
+      
+      // If an admin has selected a specific user to assign this allocation to, use that.
+      // Otherwise, if the current user is NOT an admin, their own ID is passed implicitly by the backend.
+      // However, we can also pass it explicitly here:
+      if (newAllocationAssignTo) {
+        allocationPayload.userId = newAllocationAssignTo
+      } else if (!isAdmin && user?._id) {
+        allocationPayload.userId = user._id
+      }
+      
+      const response = await allocationsAPI.create(allocationPayload)
       if (response.data?.success) {
         setShowAddAllocationModal(false)
         setNewAllocationName('')
-        // Refresh allocations list
+        setNewAllocationAssignTo('')
         await fetchAllAllocations()
-        // Refresh analytics to show new allocation
         await fetchAnalyticsData()
       }
     } catch (error) {
@@ -1312,6 +1825,8 @@ export default function Leads() {
 
   const handleDownloadSampleExcel = () => {
     const wb = XLSX.utils.book_new()
+    // If allocation name is already typed, exclude Source column (leads will be auto-assigned)
+    const hasAllocation = Boolean(newAllocationName.trim())
 
     const sourceOptions = allAllocations.length > 0
       ? allAllocations.map(a => a.name)
@@ -1320,19 +1835,19 @@ export default function Leads() {
     const statusOpts   = ['New', 'Attempted', 'Interested', 'Not Interested', 'Hot Lead', 'Cold Lead', 'Converted', 'Closed Won', 'Closed Lost']
     const priorityOpts = ['High', 'Medium', 'Low']
 
-    // ── Hidden "Lists" sheet — used as the dropdown source ────────
-    // Put options in columns A, B, C starting from row 1
+    // ── Hidden "Lists" sheet — appended AFTER Leads Data so it's not SheetNames[0]
     const maxLen = Math.max(statusOpts.length, sourceOptions.length, priorityOpts.length)
     const listsData = Array.from({ length: maxLen }, (_, i) => [
-      statusOpts[i]   || '',
+      statusOpts[i]    || '',
       sourceOptions[i] || '',
-      priorityOpts[i] || '',
+      priorityOpts[i]  || '',
     ])
     const wsLists = XLSX.utils.aoa_to_sheet(listsData)
     wsLists['!cols'] = [{ wch: 20 }, { wch: 20 }, { wch: 10 }]
-    XLSX.utils.book_append_sheet(wb, wsLists, 'Lists')
 
     // ── Main "Leads Data" sheet ───────────────────────────────────
+    // Always include Source column — user can fill it or leave blank
+    // (if allocation name is typed, uploaded leads still get assigned to that allocation)
     const headers = [
       'Name *', 'Phone *', 'Email', 'Status', 'Course', 'Place',
       'Source', 'Priority', 'Notes / Remark',
@@ -1356,35 +1871,48 @@ export default function Leads() {
     ]
     ws['!freeze'] = { xSplit: 0, ySplit: 1 }
 
-    // SheetJS Pro supports !dataValidation; the community version needs raw XML injection.
-    // We build the XML and attach it via the worksheet's special key that SheetJS
-    // appends verbatim after the sheet data when writing.
+    // Column letters are fixed — Source always included
+    // D=Status, G=Source, H=Priority, J=Date, K=Time
+    const dateCol     = 'J'
+    const timeCol     = 'K'
+    const priorityCol = 'H'
+    const sourceCol   = 'G'
+
+    // Force date and time columns to Text format so Excel doesn't auto-convert
+    for (let row = 1; row <= 51; row++) {
+      const dc = `${dateCol}${row}`
+      const tc = `${timeCol}${row}`
+      if (!ws[dc]) ws[dc] = { t: 's', v: '' }
+      if (!ws[tc]) ws[tc] = { t: 's', v: '' }
+      ws[dc].z = '@'
+      ws[tc].z = '@'
+    }
+
     const escXml = (s) => s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;')
 
-    const dvXml =
-      `<dataValidations count="3">` +
-        // Status — col D (index 3)
-        `<dataValidation type="list" allowBlank="1" showDropDown="0" showInputMessage="1" showErrorMessage="1" sqref="D2:D1000">` +
-          `<formula1>"${statusOpts.map(escXml).join(',')}"</formula1>` +
-        `</dataValidation>` +
-        // Source — col G (index 6), uses Lists sheet range
-        `<dataValidation type="list" allowBlank="1" showDropDown="0" showInputMessage="1" showErrorMessage="1" sqref="G2:G1000">` +
-          `<formula1>Lists!$B$1:$B$${sourceOptions.length}</formula1>` +
-        `</dataValidation>` +
-        // Priority — col H (index 7, was I before removing Company)
-        `<dataValidation type="list" allowBlank="1" showDropDown="0" showInputMessage="1" showErrorMessage="1" sqref="H2:H1000">` +
-          `<formula1>"High,Medium,Low"</formula1>` +
-        `</dataValidation>` +
-      `</dataValidations>`
+    // Build dropdown validations — always 3: Status, Source, Priority
+    let dvXml = `<dataValidations count="3">`
+    dvXml += `<dataValidation type="list" allowBlank="1" showDropDown="0" showInputMessage="1" showErrorMessage="1" sqref="D2:D1000"><formula1>"${statusOpts.map(escXml).join(',')}"</formula1></dataValidation>`
+    dvXml += `<dataValidation type="list" allowBlank="1" showDropDown="0" showInputMessage="1" showErrorMessage="1" sqref="${sourceCol}2:${sourceCol}1000"><formula1>Lists!$B$1:$B$${sourceOptions.length}</formula1></dataValidation>`
+    dvXml += `<dataValidation type="list" allowBlank="1" showDropDown="0" showInputMessage="1" showErrorMessage="1" sqref="${priorityCol}2:${priorityCol}1000"><formula1>"High,Medium,Low"</formula1></dataValidation>`
+    dvXml += `</dataValidations>`
 
     ws['!xml'] = dvXml
 
+    // Append Leads Data FIRST so it's SheetNames[0] and opens by default
     XLSX.utils.book_append_sheet(wb, ws, 'Leads Data')
+    // Lists sheet comes after (will be hidden)
+    XLSX.utils.book_append_sheet(wb, wsLists, 'Lists')
 
     // ── "Instructions" sheet ──────────────────────────────────────
     const instructions = XLSX.utils.aoa_to_sheet([
       ['HOW TO USE THIS FILE', '', ''],
       ['', '', ''],
+      ...(hasAllocation ? [
+        [`ℹ️  Allocation: "${newAllocationName.trim()}" — leads will be auto-assigned to this allocation on upload.`, '', ''],
+        ['   You can still fill the Source column to override, or leave it blank.', '', ''],
+        ['', '', ''],
+      ] : []),
       ['1.  Fill in the "Leads Data" sheet — one row per lead.', '', ''],
       ['2.  Columns marked * are required (Name and Phone).', '', ''],
       ['3.  Status, Source and Priority columns have dropdowns — click the cell to see choices.', '', ''],
@@ -1410,11 +1938,13 @@ export default function Leads() {
     instructions['!cols'] = [{ wch: 36 }, { wch: 10 }, { wch: 52 }]
     XLSX.utils.book_append_sheet(wb, instructions, 'Instructions')
 
-    // Hide the Lists sheet (it's only for dropdown data)
+    // Hide the Lists sheet — index 1 (after Leads Data at index 0)
     wb.Workbook = wb.Workbook || { Sheets: [] }
     const listsSheetIdx = wb.SheetNames.indexOf('Lists')
-    if (!wb.Workbook.Sheets[listsSheetIdx]) wb.Workbook.Sheets[listsSheetIdx] = {}
-    wb.Workbook.Sheets[listsSheetIdx].Hidden = 1
+    if (listsSheetIdx >= 0) {
+      if (!wb.Workbook.Sheets[listsSheetIdx]) wb.Workbook.Sheets[listsSheetIdx] = {}
+      wb.Workbook.Sheets[listsSheetIdx].Hidden = 1
+    }
 
     XLSX.writeFile(wb, 'leads_import_template.xlsx')
   }
@@ -1492,14 +2022,53 @@ export default function Leads() {
 
       if (!lead.name && !lead.phone) continue // must have at least one
 
-      // Build followUpDateTime if both date and time provided
-      if (lead.followUpDate && lead.followUpTime) {
-        lead.followUpDateTime = new Date(`${lead.followUpDate}T${lead.followUpTime}`)
-      } else if (lead.followUpDate) {
-        lead.followUpDateTime = new Date(`${lead.followUpDate}T09:00:00`)
+      // Build followUpDateTime — handle YYYY-MM-DD, DD-MM-YYYY, and various formats
+      if (lead.followUpDate) {
+        let dateStr = String(lead.followUpDate).trim()
+        const dmyMatch = dateStr.match(/^(\d{1,2})[-\/\.](\d{1,2})[-\/\.](\d{4})$/)
+        const isoMatch = dateStr.match(/^\d{4}-\d{2}-\d{2}$/)
+        if (dmyMatch) {
+          dateStr = `${dmyMatch[3]}-${dmyMatch[2].padStart(2,'0')}-${dmyMatch[1].padStart(2,'0')}`
+        } else if (!isoMatch) {
+          const d = new Date(dateStr)
+          if (!isNaN(d.getTime())) {
+            dateStr = `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`
+          }
+        }
+        let timeStr = '09:00'
+        if (lead.followUpTime) {
+          const t = String(lead.followUpTime).trim()
+          if (/^\d+\.\d+$/.test(t)) {
+            const totalMin = Math.round(parseFloat(t) * 24 * 60)
+            timeStr = `${String(Math.floor(totalMin/60)).padStart(2,'0')}:${String(totalMin%60).padStart(2,'0')}`
+          } else if (/^\d{1,2}:\d{2}/.test(t)) {
+            timeStr = t.substring(0, 5)
+          }
+        }
+        const dt = new Date(`${dateStr}T${timeStr}`)
+        if (!isNaN(dt.getTime())) lead.followUpDateTime = dt.toISOString()
       }
       delete lead.followUpDate
       delete lead.followUpTime
+
+      // Normalize status casing
+      if (lead.status) {
+        const STATUS_MAP = {
+          'new': 'New', 'attempted': 'Attempted', 'interested': 'Interested',
+          'not interested': 'Not Interested', 'notinterested': 'Not Interested',
+          'hot lead': 'Hot Lead', 'hotlead': 'Hot Lead',
+          'cold lead': 'Cold Lead', 'coldlead': 'Cold Lead',
+          'converted': 'Converted',
+          'closed won': 'Closed Won', 'closedwon': 'Closed Won',
+          'closed lost': 'Closed Lost', 'closedlost': 'Closed Lost',
+        }
+        lead.status = STATUS_MAP[lead.status.toLowerCase().trim()] || lead.status
+      }
+
+      // Normalize priority casing
+      if (lead.priority) {
+        lead.priority = lead.priority.charAt(0).toUpperCase() + lead.priority.slice(1).toLowerCase()
+      }
 
       // Parse tags
       if (lead.tags) {
@@ -1517,7 +2086,9 @@ export default function Leads() {
 
   const [importingLeads, setImportingLeads] = useState(false)
   const [importResult, setImportResult] = useState(null) // { success, total, failed }
+  const [importPreview, setImportPreview] = useState(null) // { leads, fileName, allocationName }
 
+  // Phase 1: Parse the file and show preview — do NOT upload yet
   const handleExcelUpload = async (e) => {
     const file = e.target.files?.[0]
     if (!file) return
@@ -1525,50 +2096,38 @@ export default function Leads() {
 
     setImportingLeads(true)
     setImportResult(null)
+    setImportPreview(null)
 
     try {
       let leads = []
+      let targetSheetName = null
 
       if (file.name.endsWith('.csv')) {
         const text = await file.text()
         leads = parseCSV(text)
       } else {
-        // Parse .xlsx / .xls using xlsx library
         const buffer = await file.arrayBuffer()
-        const wb = XLSX.read(buffer, { type: 'array' })
-        const ws = wb.Sheets[wb.SheetNames[0]]
-        const rows = XLSX.utils.sheet_to_json(ws, { defval: '' })
+        const wb = XLSX.read(buffer, { type: 'array', cellDates: true, dateNF: 'yyyy-mm-dd' })
 
-        // Normalize keys: lowercase + strip non-alphanumeric
+        targetSheetName =
+          wb.SheetNames.find(n => n === 'Leads Data') ||
+          wb.SheetNames.find(n => {
+            const idx = wb.SheetNames.indexOf(n)
+            return wb.Workbook?.Sheets?.[idx]?.Hidden !== 1
+          }) || wb.SheetNames[0]
+
+        const ws = wb.Sheets[targetSheetName]
+        const rows = XLSX.utils.sheet_to_json(ws, { defval: '', raw: false })
+
         const COL_MAP = {
-          'name':                     'name',
-          'phone':                    'phone',
-          'mobile':                   'phone',
-          'mobilenumber':             'phone',
-          'email':                    'email',
-          'status':                   'status',
-          'course':                   'course',
-          'place':                    'place',
-          'city':                     'place',
-          'source':                   'source',
-          'company':                  'company',
-          'priority':                 'priority',
-          'socialplatform':           'socialPlatform',
-          'social':                   'socialPlatform',
-          'notes':                    'notes',
-          'note':                     'notes',
-          'remark':                   'notes',
-          'notesremark':              'notes',
-          'notesorremark':            'notes',
-          'nextfollowupdate':         'followUpDate',
-          'nextfollowupdateyyyymmdd': 'followUpDate',
-          'followupdate':             'followUpDate',
-          'nextfollowuptime':         'followUpTime',
-          'nextfollowuptimehhmm':     'followUpTime',
-          'followuptime':             'followUpTime',
-          'tags':                     'tags',
-          'tagscommaseparated':       'tags',
-          'value':                    'value',
+          'name':'name','phone':'phone','mobile':'phone','mobilenumber':'phone',
+          'email':'email','status':'status','course':'course','place':'place','city':'place',
+          'source':'source','company':'company','priority':'priority',
+          'socialplatform':'socialPlatform','social':'socialPlatform',
+          'notes':'notes','note':'notes','remark':'notes','notesremark':'notes','notesorremark':'notes',
+          'nextfollowupdate':'followUpDate','nextfollowupdateyyyymmdd':'followUpDate','followupdate':'followUpDate',
+          'nextfollowuptime':'followUpTime','nextfollowuptimehhmm':'followUpTime','followuptime':'followUpTime',
+          'tags':'tags','tagscommaseparated':'tags','value':'value',
         }
 
         for (const row of rows) {
@@ -1576,37 +2135,63 @@ export default function Leads() {
           for (const [key, val] of Object.entries(row)) {
             const normKey = key.toLowerCase().replace(/[^a-z0-9]/g, '')
             const field = COL_MAP[normKey]
-            if (field && String(val).trim()) lead[field] = String(val).trim()
+            if (!field) continue
+            const strVal = String(val).trim()
+            if (!strVal || strVal === '0') continue
+            if (field === 'followUpDate') {
+              if (val instanceof Date && !isNaN(val.getTime())) {
+                lead[field] = `${val.getFullYear()}-${String(val.getMonth()+1).padStart(2,'0')}-${String(val.getDate()).padStart(2,'0')}`
+              } else if (typeof val === 'number') {
+                const parsed = XLSX.SSF.parse_date_code(val)
+                if (parsed) lead[field] = `${parsed.y}-${String(parsed.m).padStart(2,'0')}-${String(parsed.d).padStart(2,'0')}`
+              } else { lead[field] = strVal }
+            } else { lead[field] = strVal }
           }
           if (!lead.name && !lead.phone) continue
+          if (lead.phone) {
+            const digits = String(lead.phone).replace(/\D/g, '')
+            let normalized = digits
+            if (normalized.startsWith('91') && normalized.length > 10) {
+              normalized = normalized.substring(2)
+            }
+            if (normalized.length > 10) normalized = normalized.slice(-10)
+            lead.phone = normalized || String(lead.phone).trim()
+          }
 
-          // Resolve source name → allocation _id (fuzzy: exact → case-insensitive → partial)
+          // Resolve source
           if (lead.source) {
             const raw = lead.source.trim()
-            const exact   = allAllocations.find(a => a.name === raw)
-            const icase   = allAllocations.find(a => a.name.toLowerCase() === raw.toLowerCase())
-            const partial = allAllocations.find(a =>
-              a.name.toLowerCase().includes(raw.toLowerCase()) ||
-              raw.toLowerCase().includes(a.name.toLowerCase())
-            )
-            const resolved = exact || icase || partial
-            if (resolved) {
-              lead.source = resolved._id
-            } else {
-              // Unknown source name — pass the raw name to backend, let it handle
-              lead.sourceName = raw
-              delete lead.source
+            const resolved = allAllocations.find(a => a.name === raw) ||
+              allAllocations.find(a => a.name.toLowerCase() === raw.toLowerCase()) ||
+              allAllocations.find(a => a.name.toLowerCase().includes(raw.toLowerCase()) || raw.toLowerCase().includes(a.name.toLowerCase()))
+            if (resolved) lead.source = resolved._id
+            else { lead.sourceName = raw; delete lead.source }
+          }
+
+          // Parse follow-up date
+          if (lead.followUpDate) {
+            let dateStr = String(lead.followUpDate).trim()
+            const dmyMatch = dateStr.match(/^(\d{1,2})[-\/\.](\d{1,2})[-\/\.](\d{4})$/)
+            const isoMatch = dateStr.match(/^\d{4}-\d{2}-\d{2}$/)
+            if (dmyMatch) dateStr = `${dmyMatch[3]}-${dmyMatch[2].padStart(2,'0')}-${dmyMatch[1].padStart(2,'0')}`
+            else if (!isoMatch) { const dp = new Date(dateStr); if (!isNaN(dp.getTime())) dateStr = `${dp.getFullYear()}-${String(dp.getMonth()+1).padStart(2,'0')}-${String(dp.getDate()).padStart(2,'0')}` }
+            let timeStr = '09:00'
+            if (lead.followUpTime) {
+              const t = String(lead.followUpTime).trim()
+              if (/^\d+\.\d+$/.test(t)) { const tot = Math.round(parseFloat(t)*24*60); timeStr = `${String(Math.floor(tot/60)).padStart(2,'0')}:${String(tot%60).padStart(2,'0')}` }
+              else if (/^\d{1,2}:\d{2}/.test(t)) timeStr = t.substring(0,5)
             }
+            const dt = new Date(`${dateStr}T${timeStr}`)
+            if (!isNaN(dt.getTime())) lead.followUpDateTime = dt.toISOString()
           }
+          delete lead.followUpDate; delete lead.followUpTime
 
-          if (lead.followUpDate && lead.followUpTime) {
-            lead.followUpDateTime = new Date(`${lead.followUpDate}T${lead.followUpTime}`)
-          } else if (lead.followUpDate) {
-            lead.followUpDateTime = new Date(`${lead.followUpDate}T09:00:00`)
+          // Normalize status & priority
+          if (lead.status) {
+            const SM = {'new':'New','attempted':'Attempted','interested':'Interested','not interested':'Not Interested','notinterested':'Not Interested','hot lead':'Hot Lead','hotlead':'Hot Lead','cold lead':'Cold Lead','coldlead':'Cold Lead','converted':'Converted','closed won':'Closed Won','closedwon':'Closed Won','closed lost':'Closed Lost','closedlost':'Closed Lost'}
+            lead.status = SM[lead.status.toLowerCase().trim()] || lead.status
           }
-          delete lead.followUpDate
-          delete lead.followUpTime
-
+          if (lead.priority) lead.priority = lead.priority.charAt(0).toUpperCase() + lead.priority.slice(1).toLowerCase()
           if (lead.tags) lead.tags = lead.tags.split(',').map(t => t.trim()).filter(Boolean)
           if (lead.value) lead.value = parseFloat(lead.value) || 0
 
@@ -1615,23 +2200,253 @@ export default function Leads() {
       }
 
       if (leads.length === 0) {
-        alert('No valid leads found. Make sure the file has Name and Phone columns.')
-        setImportingLeads(false)
+        const sheetInfo = targetSheetName ? ` (sheet: "${targetSheetName}")` : ''
+        setImportResult({ success: false, error: `No valid leads found${sheetInfo}. Make sure Name and Phone columns exist and data starts from row 2.` })
         return
       }
 
-      const res = await leadsAPI.bulkCreate({ leads })
-      const count = res.data?.count || leads.length
+      // Show preview — don't upload yet
+      setImportPreview({
+        leads,
+        fileName: file.name,
+        allocationName: newAllocationName.trim(),
+      })
 
+    } catch (err) {
+      setImportResult({ success: false, error: err.message || 'Failed to read file' })
+    } finally {
+      setImportingLeads(false)
+    }
+  }
+
+  // Phase 2: User confirms — now actually upload
+  // Export leads to Excel
+  const handleExportToExcel = async () => {
+    setExportingLeads(true)
+    
+    try {
+      let leadsToExport = []
+      
+      if (exportAllLeads) {
+        // Fetch all leads without pagination
+        const params = {
+          limit: 999999, // Large number to get all leads
+          tab: (statusFilter === '__all__' || statusFilter) ? undefined : activeTab,
+          status: (statusFilter && statusFilter !== '__all__') ? statusFilter : undefined,
+          search: debouncedSearch || undefined,
+          sortBy,
+          sortOrder,
+          priority: priorityFilter || undefined,
+          source: sourceFilter || undefined,
+        }
+
+        // Add date range if specified in export modal
+        if (exportDateFrom) {
+          params.fromDate = new Date(`${exportDateFrom}T00:00:00`).toISOString()
+        }
+        if (exportDateTo) {
+          params.toDate = new Date(`${exportDateTo}T23:59:59`).toISOString()
+        }
+
+        if (canAssignLeads && selectedOwners.length) {
+          params.owners = selectedOwners.join(',')
+        }
+
+        if (selectedSources.length) {
+          params.sources = selectedSources.join(',')
+        }
+
+        // Use export modal allocations if selected, otherwise use main filter
+        if (exportSelectedAllocations.length) {
+          params.allocations = exportSelectedAllocations.join(',')
+        } else if (selectedAllocationsFilter.length) {
+          params.allocations = selectedAllocationsFilter.join(',')
+        }
+
+        const response = await leadsAPI.getAll(params)
+        leadsToExport = response.data?.data || []
+      } else {
+        // Export only current filtered leads
+        leadsToExport = leads
+      }
+
+      if (leadsToExport.length === 0) {
+        alert('No leads to export')
+        setExportingLeads(false)
+        return
+      }
+
+      // Prepare data for export
+      const exportData = leadsToExport.map(lead => {
+        const row = {
+          'Name': lead.name || '',
+          'Phone': lead.phone || '',
+          'Email': lead.email || '',
+          'Status': lead.status || '',
+          'Course': lead.course || '',
+          'Place': lead.place || '',
+          'Source': lead.source?.name || '',
+          'Priority': lead.priority || '',
+          'Created On': lead.createdAt ? new Date(lead.createdAt).toLocaleString('en-IN') : '',
+          'Last Follow-up': lead.lastContactedAt ? new Date(lead.lastContactedAt).toLocaleString('en-IN') : '',
+          'Next Follow-up': lead.followUpDateTime ? new Date(lead.followUpDateTime).toLocaleString('en-IN') : '',
+          'Created By': lead.owner?.name || '',
+          'Assign To': lead.owner?.name || '',
+          'Notes': lead.notes || '',
+          'Company': lead.company || '',
+          'Social Platform': lead.socialPlatform || '',
+        }
+
+        // Add custom fields
+        if (lead.customFields) {
+          Object.entries(lead.customFields).forEach(([key, value]) => {
+            row[key] = value || ''
+          })
+        }
+
+        // Add tags if any
+        if (lead.tags && lead.tags.length > 0) {
+          row['Tags'] = lead.tags.join(', ')
+        }
+
+        // Add value if present
+        if (lead.value) {
+          row['Value'] = lead.value
+        }
+
+        return row
+      })
+
+      // Create workbook
+      const ws = XLSX.utils.json_to_sheet(exportData)
+      
+      // Auto-size columns
+      const colWidths = Object.keys(exportData[0] || {}).map(key => ({
+        wch: Math.max(key.length + 2, ...exportData.map(row => String(row[key] || '').length))
+      }))
+      ws['!cols'] = colWidths
+
+      const wb = XLSX.utils.book_new()
+      XLSX.utils.book_append_sheet(wb, ws, 'Leads')
+
+      // Generate filename with timestamp and filters
+      let filename = 'leads_export'
+      
+      // Use export modal allocations if selected, otherwise use main filter
+      const allocationsToUse = exportSelectedAllocations.length > 0 
+        ? exportSelectedAllocations 
+        : selectedAllocationsFilter
+      
+      if (allocationsToUse.length > 0) {
+        const allocNames = allocationsToUse
+          .map(id => allAllocations.find(a => a._id === id)?.name)
+          .filter(Boolean)
+          .join('_')
+        filename += `_${allocNames}`
+      }
+      if (activeTab && activeTab !== 'new') {
+        filename += `_${activeTab}`
+      }
+      if (exportDateFrom || exportDateTo) {
+        filename += `_${exportDateFrom || 'start'}_to_${exportDateTo || 'end'}`
+      }
+      filename += `_${new Date().toISOString().split('T')[0]}.xlsx`
+
+      // Download file
+      XLSX.writeFile(wb, filename)
+
+      // Close modal and reset
+      setShowExportModal(false)
+      setExportDateFrom('')
+      setExportDateTo('')
+      setExportAllLeads(false)
+      setExportSelectedAllocations([])
+      
+      alert(`✅ Successfully exported ${leadsToExport.length} leads to Excel!`)
+    } catch (error) {
+      console.error('Export error:', error)
+      alert('Failed to export leads. Please try again.')
+    } finally {
+      setExportingLeads(false)
+    }
+  }
+
+  const handleConfirmImport = async () => {
+    if (!importPreview) return
+    const { leads } = importPreview
+
+    setImportingLeads(true)
+    setImportResult(null)
+
+    try {
+      let allocationId = null
+      if (newAllocationName.trim()) {
+        const name = newAllocationName.trim()
+
+        // Always check existing first — never create a duplicate
+        const existingAlloc = allAllocations.find(
+          a => a.name.toLowerCase() === name.toLowerCase()
+        )
+
+        if (existingAlloc) {
+          // Use the existing allocation's ID — do NOT create a new one
+          allocationId = existingAlloc._id
+        } else {
+          // New allocation — create it
+          try {
+            const allocRes = await allocationsAPI.create({ name })
+            allocationId = allocRes.data?.data?._id || allocRes.data?._id
+            // Refresh so new allocation appears in the list
+            await fetchAllAllocations()
+          } catch (createErr) {
+            // Backend duplicate guard — find it
+            await fetchAllAllocations()
+            const refetched = allAllocations.find(
+              a => a.name.toLowerCase() === name.toLowerCase()
+            )
+            allocationId = refetched?._id || null
+          }
+        }
+
+        if (allocationId) {
+          // Assign every lead to this allocation (override any source from the sheet)
+          leads.forEach(lead => { lead.source = allocationId; delete lead.sourceName })
+        }
+      }
+
+      if (isAdmin && newAllocationAssignTo) {
+        leads.forEach(lead => { lead.owner = newAllocationAssignTo })
+      }
+
+      const res = await leadsAPI.bulkCreate({ leads })
+      const count = res.data?.count || 0
+
+      if (count === 0 && res.data?.errors?.length > 0) {
+        setImportResult({ success: false, error: res.data.errors[0] })
+        setImportPreview(null)
+        return
+      }
+      if (count === 0) {
+        setImportResult({ success: false, error: 'No leads were imported. Check the file and try again.' })
+        setImportPreview(null)
+        return
+      }
+
+      setImportPreview(null)
       setImportResult({ success: true, total: leads.length, imported: count })
       setRefreshTick(t => t + 1)
+      if (allocationId) {
+        setSelectedAllocationsFilter([allocationId])
+        await fetchAllAllocations()
+        await fetchAnalyticsData()
+      }
       setShowLeadsTable(true)
       setShowAddAllocationModal(false)
       setNewAllocationName('')
     } catch (err) {
-      const msg = err.response?.data?.message || 'Failed to import leads'
+      const msg = err.response?.data?.message || err.message || 'Failed to import leads'
       setImportResult({ success: false, error: msg })
-      alert(`Import failed: ${msg}`)
+      setImportPreview(null)
     } finally {
       setImportingLeads(false)
     }
@@ -1709,23 +2524,82 @@ export default function Leads() {
                   <h3 style={s.sectionTitle}>LEAD FUNNEL BY STAGES</h3>
                   
                   <div style={s.stagesBox}>
-                    <div style={s.stageItem}>
+                    {/* Total Leads → show ALL leads, no tab filter */}
+                    <div
+                      style={{ ...s.stageItem, cursor: 'pointer' }}
+                      title="View all leads"
+                      onClick={() => {
+                        setStatusFilter('__all__')   // special sentinel — means no tab filter
+                        setActiveTab('new')
+                        setSelectedAllocationsFilter([])
+                        setShowLeadsTable(true)
+                        document.querySelector('[data-content-scroll]')?.scrollTo(0, 0)
+                      }}
+                    >
                       <div style={s.stageLabel}>TOTAL LEADS</div>
                       <div style={s.stageValue}>{analyticsData.stages?.totalLeads || 0}</div>
                     </div>
-                    <div style={s.stageItem}>
+
+                    {/* Total Enquiry → new tab (funnelStage=Enquiry) */}
+                    <div
+                      style={{ ...s.stageItem, cursor: 'pointer' }}
+                      title="View enquiry leads"
+                      onClick={() => {
+                        setActiveTab('new')
+                        setStatusFilter('')
+                        setSelectedAllocationsFilter([])
+                        setShowLeadsTable(true)
+                        document.querySelector('[data-content-scroll]')?.scrollTo(0, 0)
+                      }}
+                    >
                       <div style={s.stageLabel}>TOTAL ENQUIRY</div>
                       <div style={s.stageValue}>{analyticsData.stages?.enquiry || 0}</div>
                     </div>
-                    <div style={s.stageItem}>
+
+                    {/* Total Attempted → attempted tab */}
+                    <div
+                      style={{ ...s.stageItem, cursor: 'pointer' }}
+                      title="View attempted leads"
+                      onClick={() => {
+                        setActiveTab('attempted')
+                        setStatusFilter('')
+                        setSelectedAllocationsFilter([])
+                        setShowLeadsTable(true)
+                        document.querySelector('[data-content-scroll]')?.scrollTo(0, 0)
+                      }}
+                    >
                       <div style={s.stageLabel}>TOTAL ATTEMPTED</div>
                       <div style={s.stageValue}>{analyticsData.stages?.attempted || 0}</div>
                     </div>
-                    <div style={s.stageItem}>
+
+                    {/* Total Visited → visited tab */}
+                    <div
+                      style={{ ...s.stageItem, cursor: 'pointer' }}
+                      title="View visited leads"
+                      onClick={() => {
+                        setActiveTab('visited')
+                        setStatusFilter('')
+                        setSelectedAllocationsFilter([])
+                        setShowLeadsTable(true)
+                        document.querySelector('[data-content-scroll]')?.scrollTo(0, 0)
+                      }}
+                    >
                       <div style={s.stageLabel}>TOTAL VISITED</div>
                       <div style={s.stageValue}>{analyticsData.stages?.visited || 0}</div>
                     </div>
-                    <div style={s.stageItem}>
+
+                    {/* Closed Won/Lost → inactive tab */}
+                    <div
+                      style={{ ...s.stageItem, cursor: 'pointer' }}
+                      title="View closed leads"
+                      onClick={() => {
+                        setActiveTab('inactive')
+                        setStatusFilter('')
+                        setSelectedAllocationsFilter([])
+                        setShowLeadsTable(true)
+                        document.querySelector('[data-content-scroll]')?.scrollTo(0, 0)
+                      }}
+                    >
                       <div style={s.stageLabel}>CLOSED WON/LOST</div>
                       <div style={s.stageValue}>{analyticsData.stages?.closed || 0}</div>
                     </div>
@@ -1769,15 +2643,32 @@ export default function Leads() {
                             const r = 6
                             const pts = `M ${xt + r},${y} L ${xt + tw - r},${y} Q ${xt + tw},${y} ${xt + tw},${y + r} L ${xb + bw},${y + segH - r} Q ${xb + bw},${y + segH} ${xb + bw - r},${y + segH} L ${xb + r},${y + segH} Q ${xb},${y + segH} ${xb},${y + segH - r} L ${xt},${y + r} Q ${xt},${y} ${xt + r},${y}`
                             const pct  = ((st.count / total) * 100).toFixed(1)
+                            // Map funnel stage label → leads tab
+                            const stageTabMap = {
+                              'Enquiry': 'new',
+                              'Attempted': 'attempted',
+                              'Visited': 'visited',
+                              'Closed': 'inactive',
+                            }
+                            const targetTab = stageTabMap[st.label] || 'new'
+                            const handleStageClick = () => {
+                              setActiveTab(targetTab)
+                              setStatusFilter('')
+                              setSelectedAllocationsFilter([])
+                              setShowLeadsTable(true)
+                              document.querySelector('[data-content-scroll]')?.scrollTo(0, 0)
+                            }
                             return (
-                              <g key={st.label}>
+                              <g key={st.label} style={{ cursor: 'pointer' }} onClick={handleStageClick}>
                                 <path d={pts} fill={`url(#fg${i})`} />
+                                {/* hover overlay — transparent rect over the path */}
+                                <path d={pts} fill="transparent" stroke="rgba(255,255,255,0.3)" strokeWidth={0} />
                                 {/* main label */}
-                                <text x={W / 2} y={mid - 7} textAnchor="middle" fill="#fff" fontSize={14} fontWeight={700} style={{ textShadow: '0 1px 3px rgba(0,0,0,0.3)' }}>
+                                <text x={W / 2} y={mid - 7} textAnchor="middle" fill="#fff" fontSize={14} fontWeight={700} style={{ textShadow: '0 1px 3px rgba(0,0,0,0.3)', pointerEvents: 'none' }}>
                                   {st.label}
                                 </text>
                                 {/* count + pct */}
-                                <text x={W / 2} y={mid + 12} textAnchor="middle" fill="rgba(255,255,255,0.92)" fontSize={12} fontWeight={500}>
+                                <text x={W / 2} y={mid + 12} textAnchor="middle" fill="rgba(255,255,255,0.92)" fontSize={12} fontWeight={500} style={{ pointerEvents: 'none' }}>
                                   {st.count} leads · {pct}%
                                 </text>
                               </g>
@@ -1789,8 +2680,23 @@ export default function Leads() {
                         <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
                           {stages.map((st, i) => {
                             const pct = ((st.count / total) * 100).toFixed(1)
+                            const stageTabMap = { 'Enquiry': 'new', 'Attempted': 'attempted', 'Visited': 'visited', 'Closed': 'inactive' }
+                            const targetTab = stageTabMap[st.label] || 'new'
                             return (
-                              <div key={st.label} style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                              <div
+                                key={st.label}
+                                style={{ display: 'flex', alignItems: 'center', gap: 10, cursor: 'pointer', padding: '4px 6px', borderRadius: 6, transition: 'background 0.15s' }}
+                                title={`View ${st.label} leads`}
+                                onClick={() => {
+                                  setActiveTab(targetTab)
+                                  setStatusFilter('')
+                                  setSelectedAllocationsFilter([])
+                                  setShowLeadsTable(true)
+                                  document.querySelector('[data-content-scroll]')?.scrollTo(0, 0)
+                                }}
+                                onMouseEnter={e => e.currentTarget.style.background = '#f1f5f9'}
+                                onMouseLeave={e => e.currentTarget.style.background = 'transparent'}
+                              >
                                 <span style={{
                                   width: 14, height: 14, borderRadius: 4,
                                   background: `linear-gradient(135deg, ${st.color1}, ${st.color2})`,
@@ -1799,7 +2705,7 @@ export default function Leads() {
                                 }} />
                                 <div>
                                   <div style={{ fontSize: 13, color: '#1e293b', fontWeight: 600 }}>{st.label}</div>
-                                  <div style={{ fontSize: 11, color: '#64748b' }}>{st.count} leads · {pct}%</div>
+                                  <div style={{ fontSize: 11, color: '#64748b' }}>{st.count} leads · {pct}% →</div>
                                 </div>
                               </div>
                             )
@@ -1916,6 +2822,32 @@ export default function Leads() {
                   </div>
 
                   <div style={s.sourcesList}>
+                    {/* Unallocated card — always shown at top */}
+                    <div
+                      style={{
+                        ...s.sourceItemRow,
+                        cursor: 'pointer',
+                        borderColor: '#e2e8f0',
+                        background: '#f8fafc',
+                      }}
+                      onClick={() => {
+                        setActiveTab('unallocated')
+                        setStatusFilter('')
+                        setSelectedAllocationsFilter([])
+                        setShowLeadsTable(true)
+                        document.querySelector('[data-content-scroll]')?.scrollTo(0, 0)
+                      }}
+                    >
+                      <span style={{ fontSize: 16 }}>📋</span>
+                      <div style={{ flex: 1 }}>
+                        <div style={{ ...s.sourceNameText, color: '#64748b', fontWeight: 600 }}>Unallocated</div>
+                        <div style={{ fontSize: 11, color: '#94a3b8' }}>
+                          {statusCounts['__unallocated__'] ?? '—'} leads
+                        </div>
+                      </div>
+                      <span style={s.sourceArrow}>›</span>
+                    </div>
+
                     {allAllocations.length > 0 ? (
                       allAllocations.map((allocation) => {
                         // Find count from analytics data
@@ -1968,6 +2900,8 @@ export default function Leads() {
               <span style={s.countLabel}>
                 {selectedAllocationsFilter.length > 0 
                   ? 'Filtered leads' 
+                  : statusFilter === '__all__'
+                    ? 'All Leads'
                   : onlyMyLeads 
                     ? 'My assigned leads' 
                     : 'Allocated leads'}
@@ -2228,6 +3162,17 @@ export default function Leads() {
                 </div>
               )}
             </div>
+
+            {/* Export to Excel Button */}
+            <button 
+              type="button"
+              style={s.exportBtn}
+              onClick={() => setShowExportModal(true)}
+              title="Export leads to Excel"
+            >
+              <FileDownloadIcon style={{ fontSize: 18, color: '#16a34a' }} />
+              <span style={s.exportText}>Export</span>
+            </button>
           </div>
         </div>
 
@@ -2336,8 +3281,8 @@ export default function Leads() {
             style={{ ...s.tab, ...(activeTab === 'new' ? s.tabActive : {}) }}
             onClick={() => handleTabChange('new')}
           >
-            New
-            <span style={{ ...s.tabBadge, background: '#ff5430' }}>{countForTab(statusCounts, 'new')}</span>
+            {tabLabels.new}
+            <span style={{ ...s.tabBadge, background: '#ff5430' }}>{countForTab(statusCounts, 'new', tabStatusesMap)}</span>
             <HelpIcon style={{ fontSize: 13, color: '#aaa', marginLeft: 2 }} />
           </button>
           <button
@@ -2345,8 +3290,8 @@ export default function Leads() {
             style={{ ...s.tab, ...(activeTab === 'attempted' ? s.tabActive : {}) }}
             onClick={() => handleTabChange('attempted')}
           >
-            Attempted
-            <span style={{ ...s.tabBadge, background: '#374151' }}>{countForTab(statusCounts, 'attempted')}</span>
+            {tabLabels.attempted}
+            <span style={{ ...s.tabBadge, background: '#374151' }}>{countForTab(statusCounts, 'attempted', tabStatusesMap)}</span>
             <HelpIcon style={{ fontSize: 13, color: '#aaa', marginLeft: 2 }} />
           </button>
           <button
@@ -2354,8 +3299,8 @@ export default function Leads() {
             style={{ ...s.tab, ...(activeTab === 'inactive' ? s.tabActive : {}) }}
             onClick={() => handleTabChange('inactive')}
           >
-            Inactive
-            <span style={{ ...s.tabBadge, background: '#374151' }}>{countForTab(statusCounts, 'inactive')}</span>
+            {tabLabels.inactive}
+            <span style={{ ...s.tabBadge, background: '#374151' }}>{countForTab(statusCounts, 'inactive', tabStatusesMap)}</span>
             <HelpIcon style={{ fontSize: 13, color: '#aaa', marginLeft: 2 }} />
           </button>
           <button
@@ -2363,40 +3308,80 @@ export default function Leads() {
             style={{ ...s.tab, ...(activeTab === 'unallocated' ? s.tabActive : {}) }}
             onClick={() => handleTabChange('unallocated')}
           >
-            Unallocated
-            <span style={{ ...s.tabBadge, background: '#94a3b8' }}>{statusCounts['__unallocated__'] ?? ''}</span>
+            {tabLabels.unallocated}
+            <span style={{ ...s.tabBadge, background: '#94a3b8' }}>{countForTab(statusCounts, 'unallocated', tabStatusesMap)}</span>
           </button>
           <button
             type="button"
             style={{ ...s.tab, ...(activeTab === 'visited' ? s.tabActive : {}) }}
             onClick={() => handleTabChange('visited')}
           >
-            Visited
-            <span style={{ ...s.tabBadge, background: '#10b981' }}>{statusCounts['__visited__'] ?? ''}</span>
+            {tabLabels.visited}
+            <span style={{ ...s.tabBadge, background: '#10b981' }}>{countForTab(statusCounts, 'visited', tabStatusesMap)}</span>
           </button>
           <button
             type="button"
             style={{ ...s.tab, ...(activeTab === 'closedWon' ? s.tabActive : {}) }}
             onClick={() => handleTabChange('closedWon')}
           >
-            Closed Won
-            <span style={{ ...s.tabBadge, background: '#15803d' }}>{statusCounts['Closed Won'] || 0}</span>
+            {tabLabels.closedWon}
+            <span style={{ ...s.tabBadge, background: '#15803d' }}>{countForTab(statusCounts, 'closedWon', tabStatusesMap)}</span>
           </button>
           <button
             type="button"
             style={{ ...s.tab, ...(activeTab === 'closedLost' ? s.tabActive : {}) }}
             onClick={() => handleTabChange('closedLost')}
           >
-            Closed Lost
-            <span style={{ ...s.tabBadge, background: '#991b1b' }}>{statusCounts['Closed Lost'] || 0}</span>
+            {tabLabels.closedLost}
+            <span style={{ ...s.tabBadge, background: '#991b1b' }}>{countForTab(statusCounts, 'closedLost', tabStatusesMap)}</span>
           </button>
         </div>
 
+        {selectedLeadIds.length > 0 && (
+          <div style={s.bulkBar}>
+            <div style={s.bulkBarLeft}>
+              {selectedLeadIds.length} lead{selectedLeadIds.length > 1 ? 's' : ''} selected
+            </div>
+            <div style={s.bulkBarRight}>
+              <select
+                style={s.bulkSelect}
+                value={bulkStatusValue}
+                disabled={bulkStatusUpdating}
+                onChange={(e) => handleBulkStatusChange(e.target.value)}
+              >
+                <option value="">Change status…</option>
+                {statusOptions.map((st) => (
+                  <option key={st} value={st}>{st}</option>
+                ))}
+              </select>
+              <button
+                type="button"
+                style={s.bulkClearBtn}
+                disabled={bulkStatusUpdating}
+                onClick={clearLeadSelection}
+              >
+                Clear
+              </button>
+            </div>
+          </div>
+        )}
+
         <div style={s.table}>
-          <div style={{ ...s.tableHead, gridTemplateColumns: getGridTemplateColumns() }}>
+          <div style={{ ...s.tableHead, gridTemplateColumns: getGridTemplateColumns(), minWidth: tableMinWidth }}>
             <div style={s.resizableHeader}>
-              <div style={s.colCheck}><input type="checkbox" /></div>
-              <div style={s.resizeHandle} onMouseDown={(e) => handleResizeStart(e, 0)} />
+              <div style={s.colCheck}>
+                <input
+                  type="checkbox"
+                  checked={allPageSelected}
+                  onChange={toggleSelectAllPage}
+                  title="Select all on this page"
+                />
+              </div>
+              <div style={s.resizeHandle} onMouseDown={(e) => handleResizeStart(e, 'col0')} />
+            </div>
+            <div style={s.resizableHeader}>
+              <div style={s.colSno}>S. No.</div>
+              <div style={s.resizeHandle} onMouseDown={(e) => handleResizeStart(e, 'colSno')} />
             </div>
             {!hiddenColumns.col1 && (
               <div style={s.resizableHeader}>
@@ -2410,7 +3395,7 @@ export default function Leads() {
                     )
                   )}
                 </div>
-                <div style={s.resizeHandle} onMouseDown={(e) => handleResizeStart(e, 1)} />
+                <div style={s.resizeHandle} onMouseDown={(e) => handleResizeStart(e, 'col1')} />
               </div>
             )}
             {!hiddenColumns.col2 && (
@@ -2454,7 +3439,7 @@ export default function Leads() {
                     </button>
                   </div>
                 </div>
-                <div style={s.resizeHandle} onMouseDown={(e) => handleResizeStart(e, 2)} />
+                <div style={s.resizeHandle} onMouseDown={(e) => handleResizeStart(e, 'col2')} />
               </div>
             )}
             {!hiddenColumns.col3 && (
@@ -2469,7 +3454,7 @@ export default function Leads() {
                     )
                   )}
                 </div>
-                <div style={s.resizeHandle} onMouseDown={(e) => handleResizeStart(e, 3)} />
+                <div style={s.resizeHandle} onMouseDown={(e) => handleResizeStart(e, 'col3')} />
               </div>
             )}
             {!hiddenColumns.col4 && (
@@ -2484,7 +3469,7 @@ export default function Leads() {
                     )
                   )}
                 </div>
-                <div style={s.resizeHandle} onMouseDown={(e) => handleResizeStart(e, 4)} />
+                <div style={s.resizeHandle} onMouseDown={(e) => handleResizeStart(e, 'col4')} />
               </div>
             )}
             {!hiddenColumns.col5 && (
@@ -2499,42 +3484,45 @@ export default function Leads() {
                     )
                   )}
                 </div>
-                <div style={s.resizeHandle} onMouseDown={(e) => handleResizeStart(e, 5)} />
+                <div style={s.resizeHandle} onMouseDown={(e) => handleResizeStart(e, 'col5')} />
               </div>
             )}
             {!hiddenColumns.col5b && (
               <div style={s.resizableHeader}>
                 <div style={s.colOwner}>Course</div>
-                <div style={s.resizeHandle} onMouseDown={(e) => handleResizeStart(e, 55)} />
+                <div style={s.resizeHandle} onMouseDown={(e) => handleResizeStart(e, 'col5b')} />
               </div>
             )}
             {!hiddenColumns.col5c && (
               <div style={s.resizableHeader}>
                 <div style={s.colOwner}>Place</div>
-                <div style={s.resizeHandle} onMouseDown={(e) => handleResizeStart(e, 56)} />
+                <div style={s.resizeHandle} onMouseDown={(e) => handleResizeStart(e, 'col5c')} />
               </div>
             )}
             {!hiddenColumns.col5d && (
               <div style={s.resizableHeader}>
                 <div style={s.colOwner}>Source</div>
-                <div style={s.resizeHandle} onMouseDown={(e) => handleResizeStart(e, 57)} />
+                <div style={s.resizeHandle} onMouseDown={(e) => handleResizeStart(e, 'col5d')} />
               </div>
             )}
             {!hiddenColumns.col6 && (
               <div style={s.resizableHeader}>
                 <div style={s.colOwner}>Created By</div>
-                <div style={s.resizeHandle} onMouseDown={(e) => handleResizeStart(e, 6)} />
+                <div style={s.resizeHandle} onMouseDown={(e) => handleResizeStart(e, 'col6')} />
               </div>
             )}
             {!hiddenColumns.col7 && (
               <div style={s.resizableHeader}>
                 <div style={s.colOwner}>Assign To</div>
-                <div style={s.resizeHandle} onMouseDown={(e) => handleResizeStart(e, 7)} />
+                <div style={s.resizeHandle} onMouseDown={(e) => handleResizeStart(e, 'col7')} />
               </div>
             )}
             {!hiddenColumns.col8 && (
-              <div style={{ ...s.colActions, justifyContent: 'center', width: '100%' }}>
-                <span style={{ width: '100%', textAlign: 'center' }}>Actions</span>
+              <div style={s.resizableHeader}>
+                <div style={{ ...s.colActions, justifyContent: 'center', width: '100%' }}>
+                  <span style={{ width: '100%', textAlign: 'center' }}>Actions</span>
+                </div>
+                <div style={s.resizeHandle} onMouseDown={(e) => handleResizeStart(e, 'col8')} />
               </div>
             )}
           </div>
@@ -2549,8 +3537,14 @@ export default function Leads() {
           ) : (
             leads.map((lead, idx) => (
               <React.Fragment key={lead._id}>
-                <div style={{ ...s.row, gridTemplateColumns: getGridTemplateColumns(), borderLeft: idx === 0 ? '3px solid #ff5430' : '3px solid transparent' }}>
+                <div style={{ ...s.row, gridTemplateColumns: getGridTemplateColumns(), minWidth: tableMinWidth, borderLeft: idx === 0 ? '3px solid #ff5430' : '3px solid transparent' }}>
                   <div style={s.colCheck}>
+                    <input
+                      type="checkbox"
+                      checked={selectedLeadIds.includes(lead._id)}
+                      onChange={() => toggleLeadSelection(lead._id)}
+                      onClick={(e) => e.stopPropagation()}
+                    />
                     <div style={{ position: 'relative' }}>
                       <button
                         type="button"
@@ -2613,8 +3607,8 @@ export default function Leads() {
                         </div>
                       )}
                     </div>
-                    <input type="checkbox" style={{ marginLeft: 6 }} />
                   </div>
+                  <div style={s.colSno}>{(page - 1) * limit + idx + 1}</div>
                   {!hiddenColumns.col1 && (
                   <div style={s.colName}>
                     <div>
@@ -2664,19 +3658,94 @@ export default function Leads() {
                   )}
                   {!hiddenColumns.col5d && (
                   <div style={s.colOwner}>
-                    <span style={{
-                      ...s.ownerText,
-                      background: lead.source?.name ? '#f0fdf4' : 'transparent',
-                      color: lead.source?.name ? '#16a34a' : '#94a3b8',
-                      border: lead.source?.name ? '1px solid #bbf7d0' : 'none',
-                      borderRadius: 12,
-                      padding: lead.source?.name ? '3px 8px' : 0,
-                      fontSize: 12,
-                      fontWeight: 500,
-                      whiteSpace: 'nowrap',
-                    }}>
-                      {lead.source?.name || '—'}
-                    </span>
+                    {lead.source?.name ? (
+                      <span style={{
+                        ...s.ownerText,
+                        background: '#f0fdf4',
+                        color: '#16a34a',
+                        border: '1px solid #bbf7d0',
+                        borderRadius: 12,
+                        padding: '3px 8px',
+                        fontSize: 12,
+                        fontWeight: 500,
+                        whiteSpace: 'nowrap',
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis',
+                        maxWidth: '100%',
+                        display: 'inline-block',
+                        boxSizing: 'border-box',
+                      }}
+                      title={lead.source.name}
+                      >
+                        {lead.source.name}
+                      </span>
+                    ) : (
+                      <div style={{ position: 'relative' }}>
+                        <button
+                          type="button"
+                          data-source-trigger
+                          disabled={updatingSource === lead._id}
+                          title="Assign allocation"
+                          style={{
+                            width: 22, height: 22, borderRadius: '50%',
+                            background: '#f1f5f9', border: '1.5px dashed #cbd5e1',
+                            color: '#94a3b8', display: 'flex', alignItems: 'center',
+                            justifyContent: 'center', cursor: 'pointer', fontSize: 14,
+                          }}
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            if (openSourceMenu === lead._id) {
+                              setOpenSourceMenu(null)
+                            } else {
+                              const rect = e.currentTarget.getBoundingClientRect()
+                              setSourceMenuPos({ top: rect.bottom + 6, left: rect.left })
+                              setOpenSourceMenu(lead._id)
+                            }
+                          }}
+                        >
+                          +
+                        </button>
+                        {openSourceMenu === lead._id && (
+                          <div
+                            data-source-menu
+                            style={{
+                              position: 'fixed',
+                              top: sourceMenuPos.top,
+                              left: sourceMenuPos.left,
+                              zIndex: 99999,
+                              background: '#fff',
+                              border: '1px solid #e2e8f0',
+                              borderRadius: 8,
+                              boxShadow: '0 8px 24px rgba(15,23,42,0.12)',
+                              minWidth: 180,
+                              maxHeight: 240,
+                              overflowY: 'auto',
+                              padding: '4px 0',
+                            }}
+                            onClick={(e) => e.stopPropagation()}
+                          >
+                            <div style={{ padding: '6px 12px 4px', fontSize: 10, fontWeight: 700, color: '#94a3b8', textTransform: 'uppercase', letterSpacing: '0.05em', borderBottom: '1px solid #f1f5f9' }}>
+                              Assign Allocation
+                            </div>
+                            {allAllocations.length === 0 ? (
+                              <div style={{ padding: '10px 12px', fontSize: 12, color: '#94a3b8' }}>No allocations</div>
+                            ) : (
+                              allAllocations.map(alloc => (
+                                <button
+                                  key={alloc._id}
+                                  type="button"
+                                  style={{ display: 'flex', alignItems: 'center', width: '100%', padding: '8px 12px', border: 'none', background: 'transparent', fontSize: 13, color: '#374151', cursor: 'pointer', textAlign: 'left', gap: 8 }}
+                                  onClick={() => handleAssignSource(lead, alloc._id)}
+                                >
+                                  <span style={{ width: 8, height: 8, borderRadius: '50%', background: '#16a34a', flexShrink: 0 }} />
+                                  {alloc.name}
+                                </button>
+                              ))
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    )}
                   </div>
                   )}
                   {!hiddenColumns.col6 && (
@@ -2740,7 +3809,7 @@ export default function Leads() {
                     )}
 
                     {/* Add Remark Button */}
-                    <button type="button" style={s.actionBtn} onClick={() => openRemarkModal(lead)} title="Add remark">
+                    <button type="button" style={s.actionBtn} onClick={() => openRemarkModal(lead)} title="Update lead">
                       <AddIcon style={{ fontSize: 16 }} />
                     </button>
                   </div>
@@ -3179,9 +4248,7 @@ export default function Leads() {
                                                 hour: '2-digit', minute: '2-digit', hour12: true
                                               })
                                               const prefill = `Call on ${dateStr} at ${timeStr}\nDirection: ${dir}\nDuration: ${dur}\nStatus: ${recording.status || 'N/A'}\n\nRemark: `
-                                              setRemarkLead(expandedLeadData.lead)
-                                              setRemarkText(prefill)
-                                              setShowRemarkModal(true)
+                                              openRemarkModal(expandedLeadData.lead, prefill, { remarkOnly: true })
                                             }}
                                           >
                                             📝 Add Remark
@@ -3256,73 +4323,766 @@ export default function Leads() {
         </div>
       )}
 
-      {/* Remark Modal */}
+      {/* Remark / Edit Lead Modal — same fields as CallerID Add Lead */}
       {showRemarkModal && remarkLead && (
         <div
           style={s.modalOverlay}
-          onClick={(e) => e.target === e.currentTarget && setShowRemarkModal(false)}
+          onClick={(e) => {
+            // Call se khula form: bahar click se band nahi hoga
+            if (remarkFormLocked) return
+            if (e.target === e.currentTarget) closeRemarkModal()
+          }}
         >
-          <div style={s.remarkModal}>
+          <div style={remarkOnlyMode ? s.quickRemarkModal : s.remarkModal}>
             <div style={s.remarkModalHeader}>
               <div>
-                <div style={s.remarkModalTitle}>Add Remark</div>
+                <div style={s.remarkModalTitle}>{remarkOnlyMode ? 'Add Remark' : 'Update Lead'}</div>
                 <div style={s.remarkModalSub}>{remarkLead.name} · {remarkLead.phone}</div>
+                  {!remarkOnlyMode && remarkLead?.createdAt && (
+                    <div style={{ fontSize: 13, color: '#64748b', fontWeight: 500, marginTop: 4 }}>
+                      Created on: {new Date(remarkLead.createdAt).toLocaleString('en-IN', {
+                        day: '2-digit', month: 'short', year: 'numeric',
+                        hour: '2-digit', minute: '2-digit', hour12: true
+                      })}
+                    </div>
+                  )}
+              </div>
+              {!remarkFormLocked && (
+              <button
+                type="button"
+                style={s.modalCloseBtn}
+                onClick={() => closeRemarkModal()}
+              >
+                <CloseIcon style={{ fontSize: 20 }} />
+              </button>
+              )}
+            </div>
+            <form onSubmit={handleSaveRemark} style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>
+              {remarkOnlyMode ? (
+                <>
+                  <div style={{ padding: '20px 24px' }}>
+                    <div style={s.formField}>
+                      <label style={s.formLabel}>Remark / Note</label>
+                      <textarea
+                        autoFocus
+                        rows={6}
+                        value={remarkForm.notes}
+                        onChange={(e) => setRemarkForm((f) => ({ ...f, notes: e.target.value }))}
+                        placeholder="Enter your remark for this call…"
+                        style={{
+                          ...s.formInput,
+                          minHeight: 140,
+                          height: 'auto',
+                          resize: 'vertical',
+                          fontFamily: 'inherit',
+                          padding: 10,
+                          lineHeight: 1.5,
+                        }}
+                      />
+                    </div>
+                  </div>
+                  <div style={{ ...s.remarkModalFooter, display: 'flex', gap: 10, justifyContent: 'flex-end' }}>
+                    <button
+                      type="button"
+                      style={s.cancelBtn}
+                      onClick={() => closeRemarkModal()}
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="submit"
+                      style={s.submitBtn}
+                      disabled={savingRemark || !String(remarkForm.notes || '').trim()}
+                    >
+                      {savingRemark ? 'Saving…' : 'Save Remark'}
+                    </button>
+                  </div>
+                </>
+              ) : (
+              <>
+              <div style={s.remarkModalBody}>
+                {isFieldVisible('name') && (
+                  <div style={s.formField}>
+                    <label style={s.formLabel}>
+                      Name
+                      {isFieldRequired('name') && <span style={{ color: '#ef4444', marginLeft: 4 }}>*</span>}
+                    </label>
+                    <input
+                      type="text"
+                      required={isFieldRequired('name')}
+                      value={remarkForm.name}
+                      onChange={(e) => setRemarkForm((f) => ({ ...f, name: e.target.value }))}
+                      style={s.formInput}
+                      placeholder="Customer name"
+                    />
+                  </div>
+                )}
+                {isFieldVisible('phone') && (
+                  <div style={s.formField}>
+                    <label style={s.formLabel}>
+                      Phone
+                      {isFieldRequired('phone') && <span style={{ color: '#ef4444', marginLeft: 4 }}>*</span>}
+                    </label>
+                    <input
+                      type="tel"
+                      required={isFieldRequired('phone')}
+                      value={remarkForm.phone}
+                      onChange={(e) => setRemarkForm((f) => ({ ...f, phone: e.target.value }))}
+                      style={s.formInput}
+                      placeholder="Phone number"
+                    />
+                  </div>
+                )}
+                {isFieldVisible('email') && (
+                  <div style={{ ...s.formField, ...s.remarkModalFieldFull }}>
+                    <label style={s.formLabel}>
+                      Email
+                      {isFieldRequired('email') && <span style={{ color: '#ef4444', marginLeft: 4 }}>*</span>}
+                    </label>
+                    <input
+                      type="email"
+                      required={isFieldRequired('email')}
+                      value={remarkForm.email}
+                      onChange={(e) => setRemarkForm((f) => ({ ...f, email: e.target.value }))}
+                      style={s.formInput}
+                      placeholder="Email address"
+                    />
+                  </div>
+                )}
+                {isFieldVisible('remarks') && (
+                  <div style={{ ...s.formField, ...s.remarkModalFieldFull }}>
+                    <label style={s.formLabel}>
+                      Remarks
+                      {isFieldRequired('remarks') && <span style={{ color: '#ef4444', marginLeft: 4 }}>*</span>}
+                    </label>
+                    <textarea
+                      required={isFieldRequired('remarks')}
+                      value={remarkForm.notes}
+                      onChange={(e) => setRemarkForm((f) => ({ ...f, notes: e.target.value }))}
+                      placeholder="Add any additional notes or remarks..."
+                      style={{
+                        ...s.formInput,
+                        minHeight: 72,
+                        height: 'auto',
+                        resize: 'vertical',
+                        fontFamily: 'inherit',
+                        padding: 10,
+                      }}
+                    />
+                  </div>
+                )}
+                {isFieldVisible('course') && (
+                  <div style={s.formField}>
+                    <label style={s.formLabel}>
+                      Course
+                      {isFieldRequired('course') && <span style={{ color: '#ef4444', marginLeft: 4 }}>*</span>}
+                    </label>
+                    <select
+                      required={isFieldRequired('course')}
+                      value={remarkForm.course}
+                      onChange={(e) => setRemarkForm((f) => ({ ...f, course: e.target.value }))}
+                      style={s.formInput}
+                    >
+                      <option value="">Select course{isFieldRequired('course') ? '' : ' (optional)'}</option>
+                      {courseOptions.map((option) => (
+                        <option key={option} value={option}>{option}</option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+                {isFieldVisible('place') && (
+                  <div style={s.formField}>
+                    <label style={s.formLabel}>
+                      Place
+                      {isFieldRequired('place') && <span style={{ color: '#ef4444', marginLeft: 4 }}>*</span>}
+                    </label>
+                    <input
+                      type="text"
+                      required={isFieldRequired('place')}
+                      value={remarkForm.place}
+                      onChange={(e) => setRemarkForm((f) => ({ ...f, place: e.target.value }))}
+                      style={s.formInput}
+                      placeholder={`Enter place name${isFieldRequired('place') ? '' : ' (optional)'}`}
+                    />
+                  </div>
+                )}
+                {isFieldVisible('followUpDateTime') && (
+                  <div style={s.formField}>
+                    <label style={s.formLabel}>
+                      Follow-up Date
+                      {isFieldRequired('followUpDateTime') && <span style={{ color: '#ef4444', marginLeft: 4 }}>*</span>}
+                    </label>
+                    <input
+                      type="date"
+                      required={isFieldRequired('followUpDateTime')}
+                      value={remarkForm.followUpDate}
+                      onChange={(e) => setRemarkForm((f) => ({
+                        ...f,
+                        followUpDate: e.target.value,
+                        followUpTime: e.target.value ? '09:00' : '',
+                      }))}
+                      style={s.formInput}
+                    />
+                    <div style={{ fontSize: 12, color: '#64748b', marginTop: 6 }}>
+                      Time auto-set: 9:00 AM IST
+                    </div>
+                  </div>
+                )}
+                {isFieldVisible('status') && (
+                  <div style={s.formField}>
+                    <label style={s.formLabel}>
+                      Status
+                      {isFieldRequired('status') && <span style={{ color: '#ef4444', marginLeft: 4 }}>*</span>}
+                    </label>
+                    <select
+                      required={isFieldRequired('status')}
+                      value={remarkForm.status}
+                      onChange={(e) => setRemarkForm((f) => ({ ...f, status: e.target.value }))}
+                      style={s.formInput}
+                    >
+                      {statusOptions.map((o) => (
+                        <option key={o} value={o}>{o}</option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+                {isFieldVisible('priority') && (
+                  <div style={s.formField}>
+                    <label style={s.formLabel}>
+                      Priority
+                      {isFieldRequired('priority') && <span style={{ color: '#ef4444', marginLeft: 4 }}>*</span>}
+                    </label>
+                    <select
+                      required={isFieldRequired('priority')}
+                      value={remarkForm.priority}
+                      onChange={(e) => setRemarkForm((f) => ({ ...f, priority: e.target.value }))}
+                      style={s.formInput}
+                    >
+                      {priorityOptions.map((o) => (
+                        <option key={o} value={o}>{o}</option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+                {isFieldVisible('source') && (
+                  <div style={s.formField}>
+                    <label style={s.formLabel}>
+                      Source
+                      {isFieldRequired('source') && <span style={{ color: '#ef4444', marginLeft: 4 }}>*</span>}
+                    </label>
+                    <select
+                      required={isFieldRequired('source')}
+                      value={remarkForm.source}
+                      onChange={(e) => {
+                        const source = e.target.value
+                        const selectedAllocation = allAllocations.find(a => a._id === source)
+                        setRemarkForm((f) => ({
+                          ...f,
+                          source,
+                          socialPlatform: selectedAllocation?.name === 'Social Media' ? f.socialPlatform : '',
+                        }))
+                      }}
+                      style={s.formInput}
+                    >
+                      <option value="">Select allocation</option>
+                      {allAllocations.map((allocation) => (
+                        <option key={allocation._id} value={allocation._id}>
+                          {allocation.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+                {isFieldVisible('socialPlatform') && (() => {
+                  const selectedAllocation = allAllocations.find(a => a._id === remarkForm.source)
+                  return selectedAllocation?.name === 'Social Media'
+                })() && (
+                  <div style={s.formField}>
+                    <label style={s.formLabel}>
+                      Social Media Platform
+                      {isFieldRequired('socialPlatform') && <span style={{ color: '#ef4444', marginLeft: 4 }}>*</span>}
+                    </label>
+                    <select
+                      value={remarkForm.socialPlatform}
+                      onChange={(e) => setRemarkForm((f) => ({ ...f, socialPlatform: e.target.value }))}
+                      style={s.formInput}
+                      required={isFieldRequired('socialPlatform')}
+                    >
+                      <option value="">Select platform</option>
+                      {socialPlatformOptions.map((o) => (
+                        <option key={o} value={o}>{o}</option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+                {canAssignLeads && isFieldVisible('assignTo') && owners.length > 0 && (
+                  <div style={s.formField}>
+                    <label style={s.formLabel}>
+                      Assign To
+                      {isFieldRequired('assignTo') && <span style={{ color: '#ef4444', marginLeft: 4 }}>*</span>}
+                    </label>
+                    <select
+                      value={remarkForm.owner}
+                      required={isFieldRequired('assignTo')}
+                      onChange={(e) => setRemarkForm((f) => ({ ...f, owner: e.target.value }))}
+                      style={s.formInput}
+                    >
+                      <option value="">— Keep current —</option>
+                      {owners.map((member) => (
+                        <option key={member._id} value={member._id}>
+                          {member.name}
+                          {member.role ? ` (${member.role})` : ''}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+                {customFields.map((field) => (
+                  <div
+                    key={field._id}
+                    style={{
+                      ...s.formField,
+                      ...(['textarea', 'radio'].includes(field.fieldType) ? s.remarkModalFieldFull : {}),
+                    }}
+                  >
+                    <label style={s.formLabel}>
+                      {field.fieldLabel}
+                      {field.isRequired && <span style={{ color: '#ef4444', marginLeft: 4 }}>*</span>}
+                    </label>
+                    {field.fieldType === 'text' && (
+                      <input
+                        type="text"
+                        required={false}
+                        value={remarkCustomFields[field.fieldName] || ''}
+                        onChange={(e) => setRemarkCustomFields(prev => ({ ...prev, [field.fieldName]: e.target.value }))}
+                        placeholder={field.placeholder || ''}
+                        style={s.formInput}
+                      />
+                    )}
+                    {field.fieldType === 'number' && (
+                      <input
+                        type="number"
+                        required={false}
+                        value={remarkCustomFields[field.fieldName] || ''}
+                        onChange={(e) => setRemarkCustomFields(prev => ({ ...prev, [field.fieldName]: e.target.value }))}
+                        placeholder={field.placeholder || ''}
+                        style={s.formInput}
+                      />
+                    )}
+                    {field.fieldType === 'email' && (
+                      <input
+                        type="email"
+                        required={false}
+                        value={remarkCustomFields[field.fieldName] || ''}
+                        onChange={(e) => setRemarkCustomFields(prev => ({ ...prev, [field.fieldName]: e.target.value }))}
+                        placeholder={field.placeholder || ''}
+                        style={s.formInput}
+                      />
+                    )}
+                    {field.fieldType === 'phone' && (
+                      <input
+                        type="tel"
+                        required={false}
+                        value={remarkCustomFields[field.fieldName] || ''}
+                        onChange={(e) => setRemarkCustomFields(prev => ({ ...prev, [field.fieldName]: e.target.value }))}
+                        placeholder={field.placeholder || ''}
+                        style={s.formInput}
+                      />
+                    )}
+                    {field.fieldType === 'date' && (
+                      <input
+                        type="date"
+                        required={false}
+                        value={remarkCustomFields[field.fieldName] || ''}
+                        onChange={(e) => setRemarkCustomFields(prev => ({ ...prev, [field.fieldName]: e.target.value }))}
+                        style={s.formInput}
+                      />
+                    )}
+                    {field.fieldType === 'textarea' && (
+                      <textarea
+                        required={false}
+                        value={remarkCustomFields[field.fieldName] || ''}
+                        onChange={(e) => setRemarkCustomFields(prev => ({ ...prev, [field.fieldName]: e.target.value }))}
+                        placeholder={field.placeholder || ''}
+                        style={{
+                          ...s.formInput,
+                          minHeight: 72,
+                          height: 'auto',
+                          resize: 'vertical',
+                          fontFamily: 'inherit',
+                          padding: 10,
+                        }}
+                      />
+                    )}
+                    {field.fieldType === 'select' && (
+                      <select
+                        required={false}
+                        value={remarkCustomFields[field.fieldName] || ''}
+                        onChange={(e) => setRemarkCustomFields(prev => ({ ...prev, [field.fieldName]: e.target.value }))}
+                        style={s.formInput}
+                      >
+                        <option value="">Select…</option>
+                        {(field.options || []).map((option, idx) => (
+                          <option key={idx} value={option}>{option}</option>
+                        ))}
+                      </select>
+                    )}
+                    {field.fieldType === 'radio' && (
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                        {(field.options || []).map((option, idx) => (
+                          <label key={idx} style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13 }}>
+                            <input
+                              type="radio"
+                              name={field.fieldName}
+                              value={option}
+                              checked={remarkCustomFields[field.fieldName] === option}
+                              onChange={(e) => setRemarkCustomFields(prev => ({ ...prev, [field.fieldName]: e.target.value }))}
+                              required={false}
+                            />
+                            <span>{option}</span>
+                          </label>
+                        ))}
+                      </div>
+                    )}
+                    {field.fieldType === 'checkbox' && (
+                      <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13 }}>
+                        <input
+                          type="checkbox"
+                          checked={remarkCustomFields[field.fieldName] === true || remarkCustomFields[field.fieldName] === 'true'}
+                          onChange={(e) => setRemarkCustomFields(prev => ({ ...prev, [field.fieldName]: e.target.checked }))}
+                        />
+                        <span>{field.placeholder || `Enable ${field.fieldLabel}`}</span>
+                      </label>
+                    )}
+                  </div>
+                ))}
+              </div>
+              <div style={s.remarkModalFooter}>
+                {!remarkFormLocked && (
+                <button
+                  type="button"
+                  style={s.cancelBtn}
+                  onClick={() => closeRemarkModal()}
+                >
+                  Cancel
+                </button>
+                )}
+                <button
+                  type="submit"
+                  style={s.submitBtn}
+                  disabled={savingRemark}
+                >
+                  {savingRemark ? 'Saving…' : 'Save Lead'}
+                </button>
+              </div>
+              </>
+              )}
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Export Modal */}
+      {showExportModal && (
+        <div 
+          style={s.modalOverlay}
+          onClick={(e) => e.target === e.currentTarget && setShowExportModal(false)}
+        >
+          <div style={s.exportModal}>
+            <div style={s.modalHeader}>
+              <div>
+                <h3 style={s.modalTitle}>Export Leads to Excel</h3>
+                <div style={s.modalSubtitle}>
+                  Configure export settings and download your leads data
+                </div>
               </div>
               <button
                 type="button"
                 style={s.modalCloseBtn}
-                onClick={() => setShowRemarkModal(false)}
+                onClick={() => setShowExportModal(false)}
               >
                 <CloseIcon style={{ fontSize: 20 }} />
               </button>
             </div>
-            <form onSubmit={handleSaveRemark}>
-              <div style={s.formField}>
-                <label style={s.formLabel}>Remark / Note</label>
-                <textarea
-                  autoFocus
-                  rows={5}
-                  value={remarkText}
-                  onChange={(e) => setRemarkText(e.target.value)}
-                  placeholder="Enter your remark or follow-up note here…"
-                  style={s.remarkTextarea}
-                />
-              </div>
-              <div style={s.formField}>
-                <label style={s.formLabel}>Next Follow-up <span style={{ fontWeight: 400, color: '#94a3b8', fontSize: 12 }}>(optional)</span></label>
-                <div style={{ display: 'flex', gap: 10 }}>
-                  <input
-                    type="date"
-                    value={remarkFollowUpDate}
-                    onChange={(e) => setRemarkFollowUpDate(e.target.value)}
-                    style={{ ...s.formInput, flex: 1 }}
-                  />
-                  <input
-                    type="time"
-                    value={remarkFollowUpTime}
-                    onChange={(e) => setRemarkFollowUpTime(e.target.value)}
-                    style={{ ...s.formInput, flex: 1 }}
-                    disabled={!remarkFollowUpDate}
-                  />
+
+            <div style={s.exportModalContent}>
+              {/* Current Filters Info */}
+              <div style={s.exportInfoBox}>
+                <div style={s.exportInfoTitleRow}>
+                  <span style={s.modalIcon}>ℹ️</span>
+                  <div style={s.exportInfoTitle}>Current Filters Active</div>
+                </div>
+                <div style={s.exportInfoList}>
+                  {selectedAllocationsFilter.length > 0 && (
+                    <div style={s.exportInfoItem}>
+                      <strong>Allocation:</strong> {selectedAllocationsFilter.map(id => allAllocations.find(a => a._id === id)?.name).filter(Boolean).join(', ')}
+                    </div>
+                  )}
+                  {activeTab && activeTab !== 'new' && (
+                    <div style={s.exportInfoItem}>
+                      <strong>Tab:</strong> {activeTab}
+                    </div>
+                  )}
+                  {statusFilter && statusFilter !== '__all__' && (
+                    <div style={s.exportInfoItem}>
+                      <strong>Status:</strong> {statusFilter}
+                    </div>
+                  )}
+                  {debouncedSearch && (
+                    <div style={s.exportInfoItem}>
+                      <strong>Search:</strong> {debouncedSearch}
+                    </div>
+                  )}
+                  {selectedOwners.length > 0 && (
+                    <div style={s.exportInfoItem}>
+                      <strong>Owners:</strong> {selectedOwners.length} selected
+                    </div>
+                  )}
+                  {!selectedAllocationsFilter.length && activeTab === 'new' && !statusFilter && !debouncedSearch && (
+                    <div style={s.exportInfoItem}>
+                      No filters applied - showing default view
+                    </div>
+                  )}
                 </div>
               </div>
-              <div style={s.modalActions}>
-                <button
-                  type="button"
-                  style={s.cancelBtn}
-                  onClick={() => setShowRemarkModal(false)}
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  style={s.submitBtn}
-                  disabled={savingRemark || (!remarkText.trim() && !(remarkFollowUpDate && remarkFollowUpTime))}
-                >
-                  {savingRemark ? 'Saving…' : 'Save Remark'}
-                </button>
+
+              {/* Export All Checkbox */}
+              <div style={s.exportCheckboxSection}>
+                <label style={s.exportCheckboxLabel}>
+                  <input
+                    type="checkbox"
+                    checked={exportAllLeads}
+                    onChange={(e) => setExportAllLeads(e.target.checked)}
+                    style={s.exportCheckbox}
+                  />
+                  <div style={s.exportCheckboxText}>
+                    <div style={s.exportCheckboxTitleRow}>
+                      <span style={s.modalIcon}>🌍</span>
+                      <div style={s.exportCheckboxTitle}>
+                        Export All Leads (with current filters)
+                      </div>
+                    </div>
+                    <div style={s.exportCheckboxDesc}>
+                      {exportAllLeads 
+                        ? 'Will fetch and export ALL leads matching your current filters (may take longer for large datasets)'
+                        : `Currently showing ${leads.length} leads on this page - check this to export all matching leads`
+                      }
+                    </div>
+                  </div>
+                </label>
               </div>
-            </form>
+
+              {/* Date Range Selection */}
+              <div style={s.exportDateSection}>
+                <div style={s.exportSectionTitleRow}>
+                  <span style={s.modalIcon}>📅</span>
+                  <div style={s.exportSectionTitle}>
+                    Date Range (Optional)
+                  </div>
+                </div>
+                <div style={s.exportDateRow}>
+                  <div style={s.exportDateField}>
+                    <label style={s.exportDateLabel}>From Date</label>
+                    <input
+                      type="date"
+                      value={exportDateFrom}
+                      onChange={(e) => setExportDateFrom(e.target.value)}
+                      style={s.exportDateInput}
+                      max={exportDateTo || undefined}
+                    />
+                  </div>
+                  <div style={s.exportDateField}>
+                    <label style={s.exportDateLabel}>To Date</label>
+                    <input
+                      type="date"
+                      value={exportDateTo}
+                      onChange={(e) => setExportDateTo(e.target.value)}
+                      style={s.exportDateInput}
+                      min={exportDateFrom || undefined}
+                    />
+                  </div>
+                </div>
+                {(exportDateFrom || exportDateTo) && (
+                  <div style={s.exportDateHint}>
+                    💡 Date range will filter leads by creation date
+                  </div>
+                )}
+              </div>
+
+              {/* Allocation Filter */}
+              <div style={s.exportAllocationsSection}>
+                <div style={s.exportSectionTitleRow}>
+                  <span style={s.modalIcon}>🎯</span>
+                  <div style={s.exportSectionTitle}>
+                    Filter by Allocation (Optional)
+                  </div>
+                </div>
+                {allAllocations.length > 0 ? (
+                  <>
+                    <div style={s.allocationsGrid}>
+                      {allAllocations.map(allocation => (
+                        <label key={allocation._id} style={s.allocationCheckboxLabel}>
+                          <input
+                            type="checkbox"
+                            checked={exportSelectedAllocations.includes(allocation._id)}
+                            onChange={(e) => {
+                              if (e.target.checked) {
+                                setExportSelectedAllocations(prev => [...prev, allocation._id])
+                              } else {
+                                setExportSelectedAllocations(prev => prev.filter(id => id !== allocation._id))
+                              }
+                            }}
+                            style={s.allocationCheckbox}
+                          />
+                          <span style={s.allocationCheckboxText}>{allocation.name}</span>
+                        </label>
+                      ))}
+                    </div>
+                    {exportSelectedAllocations.length > 0 && (
+                      <div style={s.clearAllocationsBtn}>
+                        <button
+                          type="button"
+                          onClick={() => setExportSelectedAllocations([])}
+                          style={s.clearAllocationsLink}
+                        >
+                          Clear All ({exportSelectedAllocations.length} selected)
+                        </button>
+                      </div>
+                    )}
+                  </>
+                ) : (
+                  <div style={s.noAllocationsMsg}>
+                    No allocations found. Create allocations first to filter by them.
+                  </div>
+                )}
+              </div>
+
+              {/* Quick Date Presets */}
+              <div style={s.exportPresetsSection}>
+                <div style={s.exportSectionTitleRow}>
+                  <span style={s.modalIcon}>⚡</span>
+                  <div style={s.exportSectionTitle}>Quick Presets</div>
+                </div>
+                <div style={s.exportPresetButtons}>
+                  <button
+                    type="button"
+                    style={s.exportPresetBtn}
+                    onClick={() => {
+                      const today = new Date()
+                      setExportDateFrom(toDateInputValue(today))
+                      setExportDateTo(toDateInputValue(today))
+                    }}
+                  >
+                    <span style={{ fontSize: 16, marginRight: 6 }}>📆</span>
+                    Today
+                  </button>
+                  <button
+                    type="button"
+                    style={s.exportPresetBtn}
+                    onClick={() => {
+                      const today = new Date()
+                      const lastWeek = new Date(today)
+                      lastWeek.setDate(lastWeek.getDate() - 7)
+                      setExportDateFrom(toDateInputValue(lastWeek))
+                      setExportDateTo(toDateInputValue(today))
+                    }}
+                  >
+                    <span style={{ fontSize: 16, marginRight: 6 }}>📊</span>
+                    Last 7 Days
+                  </button>
+                  <button
+                    type="button"
+                    style={s.exportPresetBtn}
+                    onClick={() => {
+                      const today = new Date()
+                      const lastMonth = new Date(today)
+                      lastMonth.setDate(lastMonth.getDate() - 30)
+                      setExportDateFrom(toDateInputValue(lastMonth))
+                      setExportDateTo(toDateInputValue(today))
+                    }}
+                  >
+                    <span style={{ fontSize: 16, marginRight: 6 }}>📈</span>
+                    Last 30 Days
+                  </button>
+                  <button
+                    type="button"
+                    style={s.exportPresetBtn}
+                    onClick={() => {
+                      const today = new Date()
+                      const firstDay = new Date(today.getFullYear(), today.getMonth(), 1)
+                      setExportDateFrom(toDateInputValue(firstDay))
+                      setExportDateTo(toDateInputValue(today))
+                    }}
+                  >
+                    <span style={{ fontSize: 16, marginRight: 6 }}>🗓️</span>
+                    This Month
+                  </button>
+                  <button
+                    type="button"
+                    style={s.exportPresetBtn}
+                    onClick={() => {
+                      setExportDateFrom('')
+                      setExportDateTo('')
+                    }}
+                  >
+                    <span style={{ fontSize: 16, marginRight: 6 }}>🔄</span>
+                    Clear Dates
+                  </button>
+                </div>
+              </div>
+
+              {/* Export Summary */}
+              <div style={s.exportSummaryBox}>
+                <div style={s.exportSummaryTitleRow}>
+                  <span style={s.modalIcon}>📋</span>
+                  <div style={s.exportSummaryTitle}>Export Summary</div>
+                </div>
+                <div style={s.exportSummaryItem}>
+                  <span>Current Page Leads:</span>
+                  <strong>{leads.length}</strong>
+                </div>
+                <div style={s.exportSummaryItem}>
+                  <span>Total Matching Leads:</span>
+                  <strong>{total}</strong>
+                </div>
+                <div style={s.exportSummaryItem}>
+                  <span>Will Export:</span>
+                  <strong style={{ color: '#16a34a' }}>
+                    {exportAllLeads ? `All ${total} leads` : `${leads.length} leads (current page)`}
+                    {exportSelectedAllocations.length > 0 && ` from ${exportSelectedAllocations.length} allocation(s)`}
+                  </strong>
+                </div>
+              </div>
+            </div>
+
+            <div style={s.exportModalActions}>
+              <button
+                type="button"
+                style={s.cancelBtn}
+                onClick={() => setShowExportModal(false)}
+                disabled={exportingLeads}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                style={s.exportSubmitBtn}
+                onClick={handleExportToExcel}
+                disabled={exportingLeads || (exportAllLeads && total === 0) || (!exportAllLeads && leads.length === 0)}
+              >
+                {exportingLeads ? (
+                  <>
+                    <div style={s.spinner}>⏳</div>
+                    Exporting...
+                  </>
+                ) : (
+                  <>
+                    <FileDownloadIcon style={{ fontSize: 18 }} />
+                    Download Excel
+                  </>
+                )}
+              </button>
+            </div>
           </div>
         </div>
       )}
@@ -3339,7 +5099,10 @@ export default function Leads() {
               <button
                 type="button"
                 style={s.modalCloseBtn}
-                onClick={() => setShowAddAllocationModal(false)}
+                onClick={() => {
+                  setShowAddAllocationModal(false)
+                  setNewAllocationAssignTo('')
+                }}
               >
                 <CloseIcon style={{ fontSize: 20 }} />
               </button>
@@ -3351,12 +5114,43 @@ export default function Leads() {
                   type="text"
                   required
                   value={newAllocationName}
-                  onChange={(e) => setNewAllocationName(e.target.value)}
+                  onChange={(e) => { setNewAllocationName(e.target.value); setImportResult(null); setImportPreview(null) }}
                   placeholder="e.g., Email Campaign, Trade Show, etc."
-                  style={s.formInput}
+                  style={{
+                    ...s.formInput,
+                    borderColor: newAllocationName.trim() && allAllocations.some(a => a.name.toLowerCase() === newAllocationName.trim().toLowerCase()) ? '#f87171' : undefined,
+                  }}
                   autoFocus
                 />
+                {/* Duplicate name warning */}
+                {newAllocationName.trim() && allAllocations.some(a => a.name.toLowerCase() === newAllocationName.trim().toLowerCase()) ? (
+                  <div style={{ marginTop: 6, padding: '8px 12px', background: '#fef2f2', border: '1px solid #fecaca', borderRadius: 8, fontSize: 12, color: '#dc2626', fontWeight: 500 }}>
+                    ⚠️ An allocation named <strong>"{newAllocationName.trim()}"</strong> already exists. Upload your Excel below to add leads to it instead of creating a duplicate.
+                  </div>
+                ) : newAllocationName.trim() ? (
+                  <div style={{ marginTop: 6, fontSize: 12, color: '#f97316', fontWeight: 500 }}>
+                    📌 All uploaded leads will be assigned to <strong>"{newAllocationName.trim()}"</strong>
+                  </div>
+                ) : null}
               </div>
+
+              {isAdmin && (
+                <div style={{ ...s.formField, marginTop: 12 }}>
+                  <label style={s.formLabel}>Assign Leads To User</label>
+                  <select
+                    value={newAllocationAssignTo}
+                    onChange={(e) => setNewAllocationAssignTo(e.target.value)}
+                    style={s.formInput}
+                  >
+                    <option value="">- Select user to assign -</option>
+                    {owners.map((member) => (
+                      <option key={member._id} value={member._id}>
+                        {member.name} {member.role ? `(${member.role})` : ''}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
 
               {/* Upload Excel Section */}
               <div style={s.formField}>
@@ -3413,8 +5207,52 @@ export default function Leads() {
                   />
                 </label>
                 {importResult && importResult.success && (
-                  <div style={{ marginTop: 8, fontSize: 13, color: '#16a34a', fontWeight: 600 }}>
+                  <div style={{ marginTop: 8, padding: '10px 12px', background: '#f0fdf4', border: '1px solid #bbf7d0', borderRadius: 8, fontSize: 13, color: '#16a34a', fontWeight: 600 }}>
                     ✅ {importResult.imported} of {importResult.total} leads imported successfully
+                    {newAllocationName.trim() && ` → assigned to "${newAllocationName.trim()}"`}
+                  </div>
+                )}
+                {importResult && !importResult.success && (
+                  <div style={{ marginTop: 8, padding: '10px 12px', background: '#fef2f2', border: '1px solid #fecaca', borderRadius: 8, fontSize: 13, color: '#dc2626', fontWeight: 500, lineHeight: 1.5 }}>
+                    ❌ <strong>Import failed:</strong> {importResult.error || 'Unknown error'}
+                    <div style={{ marginTop: 6, fontSize: 12, color: '#9ca3af', fontWeight: 400 }}>
+                      Fix the issue and re-upload the file.
+                    </div>
+                  </div>
+                )}
+
+                {/* Confirm panel — shown after file is parsed, before upload */}
+                {importPreview && (
+                  <div style={{ marginTop: 12, border: '1.5px solid #bfdbfe', borderRadius: 10, overflow: 'hidden', background: '#eff6ff' }}>
+                    <div style={{ padding: '14px 16px' }}>
+                      <div style={{ fontSize: 14, fontWeight: 700, color: '#1e3a8a', marginBottom: 6 }}>
+                        📄 Ready to import
+                      </div>
+                      <div style={{ fontSize: 13, color: '#1e40af', lineHeight: 1.7 }}>
+                        <div>• File: <strong>{importPreview.fileName}</strong></div>
+                        <div>• Leads found: <strong>{importPreview.leads.length.toLocaleString()}</strong></div>
+                        {importPreview.allocationName && (
+                          <div>• Will be assigned to: <strong style={{ color: '#f97316' }}>"{importPreview.allocationName}"</strong></div>
+                        )}
+                      </div>
+                    </div>
+                    <div style={{ padding: '10px 16px', background: '#dbeafe', display: 'flex', gap: 10, justifyContent: 'flex-end' }}>
+                      <button
+                        type="button"
+                        onClick={() => setImportPreview(null)}
+                        style={{ padding: '7px 16px', border: '1.5px solid #93c5fd', borderRadius: 8, background: '#fff', color: '#1e40af', fontSize: 13, fontWeight: 600, cursor: 'pointer' }}
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleConfirmImport}
+                        disabled={importingLeads}
+                        style={{ padding: '7px 20px', border: 'none', borderRadius: 8, background: '#ff5430', color: '#fff', fontSize: 13, fontWeight: 700, cursor: 'pointer' }}
+                      >
+                        {importingLeads ? '⏳ Importing…' : `Confirm Import (${importPreview.leads.length.toLocaleString()} leads)`}
+                      </button>
+                    </div>
                   </div>
                 )}
               </div>
@@ -3422,16 +5260,28 @@ export default function Leads() {
                 <button
                   type="button"
                   style={s.cancelBtn}
-                  onClick={() => setShowAddAllocationModal(false)}
+                  onClick={() => {
+                    setShowAddAllocationModal(false)
+                    setNewAllocationAssignTo('')
+                  }}
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
-                  style={s.submitBtn}
+                  style={{
+                    ...s.submitBtn,
+                    ...(newAllocationName.trim() && allAllocations.some(a => a.name.toLowerCase() === newAllocationName.trim().toLowerCase())
+                      ? { background: '#f97316' }  // orange = "use existing" mode
+                      : {}),
+                  }}
                   disabled={savingAllocation}
                 >
-                  {savingAllocation ? 'Creating...' : 'Create Allocation'}
+                  {savingAllocation
+                    ? 'Processing...'
+                    : newAllocationName.trim() && allAllocations.some(a => a.name.toLowerCase() === newAllocationName.trim().toLowerCase())
+                    ? 'Use Existing Allocation →'
+                    : 'Create Allocation'}
                 </button>
               </div>
             </form>
@@ -4190,13 +6040,15 @@ const s = {
     alignItems: 'center',
     position: 'relative',
     userSelect: 'none',
+    minWidth: 0,
+    overflow: 'hidden',
   },
   resizeHandle: {
     position: 'absolute',
-    right: -6,
+    right: -4,
     top: 0,
     bottom: 0,
-    width: 12,
+    width: 10,
     cursor: 'col-resize',
     userSelect: 'none',
     zIndex: 10,
@@ -4209,24 +6061,98 @@ const s = {
   },
   emptyRow: { padding: '40px 20px', textAlign: 'center', color: '#94a3b8' },
 
-  colCheck: { display: 'flex', alignItems: 'center', gap: 4 },
-  colName: {}, colStatus: {}, colDate: { display: 'flex', alignItems: 'center' },
-  colOwner: { display: 'flex', alignItems: 'center' },
-  colActions: { display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 6, flexWrap: 'nowrap' },
+  colCheck: { display: 'flex', alignItems: 'center', gap: 4, minWidth: 0 },
+  colSno: {
+    display: 'flex',
+    alignItems: 'center',
+    fontSize: 12,
+    fontWeight: 600,
+    color: '#64748b',
+    paddingLeft: 4,
+    minWidth: 0,
+  },
+  bulkBar: {
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 12,
+    flexWrap: 'wrap',
+    padding: '10px 14px',
+    marginBottom: 10,
+    background: '#fff7ed',
+    border: '1px solid #fed7aa',
+    borderRadius: 10,
+  },
+  bulkBarLeft: {
+    display: 'flex',
+    alignItems: 'center',
+    gap: 10,
+    fontSize: 13,
+    color: '#9a3412',
+    fontWeight: 600,
+  },
+  bulkBarRight: {
+    display: 'flex',
+    alignItems: 'center',
+    gap: 8,
+    flexWrap: 'wrap',
+  },
+  bulkSelect: {
+    height: 34,
+    border: '1px solid #fdba74',
+    borderRadius: 8,
+    padding: '0 10px',
+    fontSize: 13,
+    background: '#fff',
+    color: '#1e293b',
+    minWidth: 180,
+  },
+  bulkClearBtn: {
+    height: 34,
+    border: '1px solid #e2e8f0',
+    borderRadius: 8,
+    padding: '0 12px',
+    fontSize: 12,
+    fontWeight: 600,
+    background: '#fff',
+    color: '#64748b',
+    cursor: 'pointer',
+  },
+  colName: { minWidth: 0, overflow: 'hidden' },
+  colStatus: { minWidth: 0, overflow: 'hidden' },
+  colDate: { display: 'flex', alignItems: 'center', minWidth: 0, overflow: 'hidden' },
+  colOwner: { display: 'flex', alignItems: 'center', minWidth: 0, overflow: 'hidden', maxWidth: '100%' },
+  colActions: { display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 6, flexWrap: 'nowrap', minWidth: 0 },
 
   plusBtn: {
     width: 24, height: 24, borderRadius: '50%',
     background: '#ff5430', color: '#fff', border: 'none',
     display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer',
+    flexShrink: 0,
   },
-  leadName: { fontWeight: 600, fontSize: 14, color: '#111' },
-  leadSub: { fontSize: 12.5, color: '#64748b', marginTop: 1 },
+  leadName: {
+    fontWeight: 600, fontSize: 14, color: '#111',
+    overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+  },
+  leadSub: {
+    fontSize: 12.5, color: '#64748b', marginTop: 1,
+    overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+  },
   statusChip: {
     background: '#fff3f0', color: '#ff5430', border: '1px solid #ffd5c8',
     borderRadius: 20, padding: '4px 12px', fontSize: 12.5, fontWeight: 500,
+    maxWidth: '100%', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+    display: 'inline-block',
   },
-  dateText: { fontSize: 13, color: '#374151' },
-  ownerText: { fontSize: 13, color: '#374151' },
+  dateText: {
+    fontSize: 13, color: '#374151',
+    overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+  },
+  ownerText: {
+    fontSize: 13, color: '#374151',
+    overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+    maxWidth: '100%', display: 'inline-block',
+  },
   actionBtn: {
     width: 32, height: 32, borderRadius: '50%', border: '1.5px solid #e2e8f0',
     background: '#fff', color: '#64748b', display: 'flex', alignItems: 'center',
@@ -4991,20 +6917,333 @@ const s = {
     whiteSpace: 'nowrap',
   },
 
-  // Remark Modal
-  remarkModal: {
+  // Export Button
+  exportBtn: {
+    display: 'flex', 
+    alignItems: 'center', 
+    gap: 8,
+    background: '#fff', 
+    border: '1.5px solid #16a34a',
+    borderRadius: 8, 
+    padding: '8px 16px', 
+    cursor: 'pointer',
+    fontSize: 14, 
+    color: '#16a34a',
+    fontWeight: 600,
+    transition: 'all 0.2s ease',
+  },
+  exportText: {
+    fontSize: 14,
+    fontWeight: 600,
+    color: 'inherit',
+  },
+
+  // Export Modal
+  exportModal: {
+    background: '#fff',
+    borderRadius: 16,
+    padding: 0,
+    width: '90%',
+    maxWidth: 680,
+    maxHeight: '90vh',
+    overflow: 'auto',
+    boxShadow: '0 20px 60px rgba(0,0,0,0.3)',
+  },
+  modalSubtitle: {
+    fontSize: 13,
+    color: '#64748b',
+    marginTop: 4,
+  },
+  exportModalContent: {
+    padding: '0 28px 28px',
+  },
+  exportInfoBox: {
+    background: '#f8fafc',
+    border: '1px solid #e2e8f0',
+    borderRadius: 10,
+    padding: 16,
+    marginBottom: 24,
+  },
+  modalIcon: {
+    fontSize: 20,
+    display: 'inline-flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexShrink: 0,
+  },
+  exportInfoTitleRow: {
+    display: 'flex',
+    alignItems: 'center',
+    gap: 8,
+    marginBottom: 12,
+  },
+  exportInfoTitle: {
+    fontSize: 13,
+    fontWeight: 700,
+    color: '#1e293b',
+  },
+  exportInfoList: {
+    display: 'flex',
+    flexDirection: 'column',
+    gap: 6,
+  },
+  exportInfoItem: {
+    fontSize: 13,
+    color: '#475569',
+    paddingLeft: 28,
+  },
+  exportCheckboxSection: {
+    background: '#f0fdf4',
+    border: '2px solid #bbf7d0',
+    borderRadius: 10,
+    padding: 16,
+    marginBottom: 24,
+  },
+  exportCheckboxLabel: {
+    display: 'flex',
+    alignItems: 'flex-start',
+    gap: 12,
+    cursor: 'pointer',
+  },
+  exportCheckbox: {
+    width: 20,
+    height: 20,
+    cursor: 'pointer',
+    marginTop: 2,
+    flexShrink: 0,
+  },
+  exportCheckboxText: {
+    flex: 1,
+  },
+  exportCheckboxTitleRow: {
+    display: 'flex',
+    alignItems: 'center',
+    gap: 8,
+    marginBottom: 4,
+  },
+  exportCheckboxTitle: {
+    fontSize: 14,
+    fontWeight: 700,
+    color: '#166534',
+  },
+  exportCheckboxDesc: {
+    fontSize: 12,
+    color: '#15803d',
+    lineHeight: 1.5,
+  },
+  exportDateSection: {
+    marginBottom: 24,
+  },
+  exportSectionTitleRow: {
+    display: 'flex',
+    alignItems: 'center',
+    gap: 8,
+    marginBottom: 12,
+  },
+  exportSectionTitle: {
+    fontSize: 13,
+    fontWeight: 700,
+    color: '#1e293b',
+  },
+  exportDateRow: {
+    display: 'grid',
+    gridTemplateColumns: '1fr 1fr',
+    gap: 16,
+  },
+  exportDateField: {
+    display: 'flex',
+    flexDirection: 'column',
+    gap: 6,
+  },
+  exportDateLabel: {
+    fontSize: 12,
+    fontWeight: 600,
+    color: '#64748b',
+  },
+  exportDateInput: {
+    height: 42,
+    border: '1.5px solid #e2e8f0',
+    borderRadius: 8,
+    padding: '0 14px',
+    fontSize: 14,
+    background: '#fff',
+    outline: 'none',
+    transition: 'border-color 0.2s',
+  },
+  exportDateHint: {
+    fontSize: 12,
+    color: '#f97316',
+    marginTop: 8,
+    fontWeight: 500,
+    display: 'flex',
+    alignItems: 'center',
+  },
+  exportAllocationsSection: {
+    marginBottom: 24,
+  },
+  allocationsGrid: {
+    display: 'grid',
+    gridTemplateColumns: 'repeat(auto-fill, minmax(200px, 1fr))',
+    gap: 12,
+    maxHeight: 240,
+    overflowY: 'auto',
+    padding: '12px',
+    background: '#f8fafc',
+    border: '1px solid #e2e8f0',
+    borderRadius: 8,
+  },
+  allocationCheckboxLabel: {
+    display: 'flex',
+    alignItems: 'center',
+    gap: 8,
+    cursor: 'pointer',
+    padding: '8px 12px',
+    background: '#fff',
+    border: '1px solid #e2e8f0',
+    borderRadius: 6,
+    transition: 'all 0.2s',
+  },
+  allocationCheckbox: {
+    width: 16,
+    height: 16,
+    cursor: 'pointer',
+    flexShrink: 0,
+  },
+  allocationCheckboxText: {
+    fontSize: 13,
+    color: '#374151',
+    fontWeight: 500,
+  },
+  clearAllocationsBtn: {
+    marginTop: 10,
+    textAlign: 'right',
+  },
+  clearAllocationsLink: {
+    background: 'none',
+    border: 'none',
+    color: '#ef4444',
+    fontSize: 12,
+    fontWeight: 600,
+    cursor: 'pointer',
+    textDecoration: 'underline',
+  },
+  noAllocationsMsg: {
+    padding: 16,
+    background: '#fef2f2',
+    border: '1px solid #fecaca',
+    borderRadius: 8,
+    fontSize: 13,
+    color: '#991b1b',
+    textAlign: 'center',
+  },
+  exportPresetsSection: {
+    marginBottom: 24,
+  },
+  exportPresetButtons: {
+    display: 'flex',
+    gap: 8,
+    flexWrap: 'wrap',
+  },
+  exportPresetBtn: {
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    padding: '8px 16px',
+    background: '#fff',
+    border: '1.5px solid #e2e8f0',
+    borderRadius: 6,
+    fontSize: 12,
+    fontWeight: 600,
+    color: '#475569',
+    cursor: 'pointer',
+    transition: 'all 0.2s',
+  },
+  exportSummaryBox: {
+    background: '#eff6ff',
+    border: '1px solid #bfdbfe',
+    borderRadius: 10,
+    padding: 16,
+  },
+  exportSummaryTitleRow: {
+    display: 'flex',
+    alignItems: 'center',
+    gap: 8,
+    marginBottom: 12,
+  },
+  exportSummaryTitle: {
+    fontSize: 13,
+    fontWeight: 700,
+    color: '#1e40af',
+  },
+  exportSummaryItem: {
+    display: 'flex',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    fontSize: 13,
+    color: '#475569',
+    padding: '6px 0',
+    borderBottom: '1px solid #dbeafe',
+  },
+  exportModalActions: {
+    display: 'flex',
+    gap: 12,
+    justifyContent: 'flex-end',
+    padding: '20px 28px',
+    borderTop: '1px solid #e2e8f0',
+    background: '#f8fafc',
+    borderRadius: '0 0 16px 16px',
+  },
+  exportSubmitBtn: {
+    padding: '12px 28px',
+    background: '#16a34a',
+    border: 'none',
+    borderRadius: 8,
+    fontSize: 14,
+    fontWeight: 700,
+    color: '#fff',
+    cursor: 'pointer',
+    boxShadow: '0 2px 8px rgba(22, 163, 74, 0.25)',
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    transition: 'all 0.2s',
+  },
+  spinner: {
+    display: 'inline-flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+
+  // Quick Add Remark modal (small)
+  quickRemarkModal: {
     background: '#fff',
     borderRadius: 12,
-    padding: 24,
     width: '90%',
     maxWidth: 480,
     boxShadow: '0 20px 60px rgba(0,0,0,0.25)',
+    overflow: 'hidden',
+  },
+
+  // Remark Modal (CallerID-style Add Lead form)
+  remarkModal: {
+    background: '#fff',
+    borderRadius: 12,
+    width: '96%',
+    maxWidth: 860,
+    maxHeight: '92vh',
+    display: 'flex',
+    flexDirection: 'column',
+    boxShadow: '0 20px 50px rgba(0,0,0,0.12)',
+    overflow: 'hidden',
   },
   remarkModalHeader: {
     display: 'flex',
     justifyContent: 'space-between',
     alignItems: 'flex-start',
-    marginBottom: 20,
+    padding: '18px 28px',
+    borderBottom: '1px solid #E5E7EB',
+    flexShrink: 0,
     gap: 12,
   },
   remarkModalTitle: {
@@ -5016,6 +7255,27 @@ const s = {
   remarkModalSub: {
     fontSize: 13,
     color: '#64748b',
+  },
+  remarkModalBody: {
+    flex: 1,
+    overflowY: 'auto',
+    padding: '20px 28px',
+    display: 'grid',
+    gridTemplateColumns: '1fr 1fr',
+    gap: '4px 16px',
+    alignContent: 'start',
+  },
+  remarkModalFieldFull: {
+    gridColumn: '1 / -1',
+  },
+  remarkModalFooter: {
+    display: 'flex',
+    gap: 12,
+    justifyContent: 'flex-end',
+    padding: '16px 24px',
+    borderTop: '1px solid #E5E7EB',
+    flexShrink: 0,
+    background: '#f8fafc',
   },
   remarkTextarea: {
     width: '100%',

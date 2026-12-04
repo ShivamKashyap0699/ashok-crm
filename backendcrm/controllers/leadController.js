@@ -793,7 +793,7 @@ exports.getFunnelStats = async (req, res, next) => {
 
     // Check if user can view all leads (admin/manager only)
     const viewAll = await canViewAllLeads(req);
-    const baseQuery = viewAll ? {} : { owner: req.user._id };
+    const baseQuery = viewAll ? { source: { $exists: true, $ne: null } } : { owner: req.user._id, source: { $exists: true, $ne: null } };
 
     const [total, enquiry, attempted, visited, closed, byStatus] = await Promise.all([
       Lead.countDocuments(baseQuery),
