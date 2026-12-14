@@ -29,6 +29,7 @@ const SYSTEM_ROLES = [
     permissions: [
       'view_dashboard', 'view_leads', 'view_dialer', 'view_reminders',
       'view_timeline', 'view_caller_id', 'view_calling', 'view_monitoring',
+      'view_recordings',
       'leads_create', 'leads_edit', 'calls_make', 'calls_view_recordings', 'reports_view',
     ],
   },
